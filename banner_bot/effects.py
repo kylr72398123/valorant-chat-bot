@@ -182,9 +182,16 @@ MAX_EDITS = 40
 BANNER_MAX_EDITS = 16
 
 
-def _looped(frames: list, loops: int) -> list:
-    n = max(1, min(int(loops), MAX_EDITS // max(1, len(frames))))
-    return frames * n
+ONCE = 10_000  # loop_from for animations that tell a story: never replayed
+
+
+def _looped(frames: list, loops: int, start: int = 0) -> list:
+    """Repeat frames[start:] so a loop never jumps back to an intro."""
+    head, body = frames[:start], frames[start:]
+    if not body:
+        return frames
+    n = max(1, min(int(loops), (MAX_EDITS - len(head)) // len(body)))
+    return head + body * n
 
 
 async def play_led_marquee_banner(
@@ -280,6 +287,7 @@ class Command:
     delay: float = 0.6
     sample_arg: str = ""
     group: str = "art"
+    loop_from: int = 0  # frame a loop restarts at; ONCE plays it a single time
 
 
 def _first(frames_and_result):  # dice/coin builders also return the result
@@ -288,13 +296,13 @@ def _first(frames_and_result):  # dice/coin builders also return the result
 
 COMMANDS: list[Command] = [
     # big callouts
-    Command("gg", "big GG", lambda a, r: art.frames_big("GG"), aliases=("ggs",), group="callouts"),
-    Command("ez", "big EZ", lambda a, r: art.frames_big("EZ"), group="callouts"),
-    Command("nt", "big NT", lambda a, r: art.frames_big("NT"), group="callouts"),
-    Command("wp", "big WP", lambda a, r: art.frames_big("WP"), group="callouts"),
-    Command("ty", "big TY", lambda a, r: art.frames_big("TY"), group="callouts"),
+    Command("gg", "big GG", lambda a, r: art.frames_big("GG"), aliases=("ggs",), group="callouts", loop_from=2),
+    Command("ez", "big EZ", lambda a, r: art.frames_big("EZ"), group="callouts", loop_from=2),
+    Command("nt", "big NT", lambda a, r: art.frames_big("NT"), group="callouts", loop_from=2),
+    Command("wp", "big WP", lambda a, r: art.frames_big("WP"), group="callouts", loop_from=2),
+    Command("ty", "big TY", lambda a, r: art.frames_big("TY"), group="callouts", loop_from=2),
     Command("ace", "flashing ACE (or ;ace TEXT)", lambda a, r: art.frames_ace(a.upper()[:4]), sample_arg="", group="callouts"),
-    Command("count", "3-2-1-GO countdown (;count 5)", lambda a, r: art.frames_countdown(a), delay=1.0, aliases=("countdown",), group="callouts"),
+    Command("count", "3-2-1-GO countdown (;count 5)", lambda a, r: art.frames_countdown(a), delay=1.0, aliases=("countdown",), group="callouts", loop_from=ONCE),
     Command("wave", "text riding a wave", lambda a, r: art.frames_wave(a or "GLHF"), sample_arg="GLHF", group="callouts"),
     Command("flip", "flashing inverted text", lambda a, r: art.frames_flip(a or "GG"), aliases=("invert",), sample_arg="EZ", group="callouts"),
     # sprites
@@ -307,29 +315,29 @@ COMMANDS: list[Command] = [
     Command("ghost", "floating ghost", lambda a, r: art.frames_ghost(a), aliases=("boo",), group="art"),
     Command("frog", "frog catching a fly", lambda a, r: art.frames_frog(a), aliases=("ribbit",), group="art"),
     Command("jett", "kunai volley", lambda a, r: art.frames_jett(a), aliases=("knives", "kunai"), group="art"),
-    Command("star", "shooting star", lambda a, r: art.frames_star(a), aliases=("wish",), group="art"),
-    Command("spike", "spike timer that blows up", lambda a, r: art.frames_spike(a.upper()), aliases=("bomb",), delay=0.8, group="art"),
+    Command("star", "shooting star", lambda a, r: art.frames_star(a), aliases=("wish",), group="art", loop_from=ONCE),
+    Command("spike", "spike timer that blows up", lambda a, r: art.frames_spike(a.upper()), aliases=("bomb",), delay=0.8, group="art", loop_from=ONCE),
     Command("xhair", "crosshair bloom", lambda a, r: art.frames_xhair(a), aliases=("crosshair", "aim"), group="art"),
     Command("matrix", "falling code rain", lambda a, r: art.frames_matrix(a, r), aliases=("rain",), group="art"),
-    Command("rocket", "rocket launch", lambda a, r: art.frames_rocket(a.upper()), aliases=("launch",), group="art"),
-    Command("trophy", "shining trophy", lambda a, r: art.frames_trophy(a.upper()), aliases=("win",), group="art"),
+    Command("rocket", "rocket launch", lambda a, r: art.frames_rocket(a.upper()), aliases=("launch",), group="art", loop_from=ONCE),
+    Command("trophy", "shining trophy", lambda a, r: art.frames_trophy(a.upper()), aliases=("win",), group="art", loop_from=ONCE),
     Command("thumbs", "bouncing thumbs up", lambda a, r: art.frames_thumbs(a), aliases=("like", "nice"), group="art"),
     Command("smile", "winking smiley", lambda a, r: art.frames_smile(a), aliases=("wink",), group="art"),
     Command("eyes", "eyes looking around", lambda a, r: art.frames_eyes(a), aliases=("look", "sus"), group="art"),
     Command("bolt", "lightning strike", lambda a, r: art.frames_bolt(a), aliases=("zap",), group="art"),
-    Command("rip", "tombstone rises", lambda a, r: art.frames_rip(a.upper()), aliases=("grave",), group="art"),
+    Command("rip", "tombstone rises", lambda a, r: art.frames_rip(a.upper()), aliases=("grave",), group="art", loop_from=ONCE),
     Command("radar", "radar sweep", lambda a, r: art.frames_radar(a), aliases=("scan",), group="art"),
-    Command("hp", "health bar draining", lambda a, r: art.frames_hp(a), aliases=("health",), delay=0.7, group="art"),
+    Command("hp", "health bar draining", lambda a, r: art.frames_hp(a), aliases=("health",), delay=0.7, group="art", loop_from=ONCE),
     Command("clutch", "flashing 1vN (;clutch 3)", lambda a, r: art.frames_clutch(a), sample_arg="4", group="art"),
     # games
-    Command("dice", "roll a die", lambda a, r: _first(art.frames_dice(a, r)), aliases=("roll",), group="games"),
-    Command("coin", "flip a coin", lambda a, r: _first(art.frames_coin(a, r)), aliases=("flipcoin",), group="games"),
+    Command("dice", "roll a die", lambda a, r: _first(art.frames_dice(a, r)), aliases=("roll",), group="games", loop_from=ONCE),
+    Command("coin", "flip a coin", lambda a, r: _first(art.frames_coin(a, r)), aliases=("flipcoin",), group="games", loop_from=ONCE),
     Command("8ball", "answers a yes/no question", text=lambda a, r: f"🎱 {r.choice(_8BALL)}", group="games"),
     # one-line effects (render fine: no alignment needed)
     Command("sparkle", "sparkly text", line=_build_sparkle_frames, group="text"),
     Command("dance", "dancing emoticon", line=_build_dance_frames, group="text"),
-    Command("loading", "loading bar", line=_build_loading_frames, aliases=("load",), group="text"),
-    Command("type", "typewriter text", line=_build_typewriter_frames, delay=0.45, group="text"),
+    Command("loading", "loading bar", line=_build_loading_frames, aliases=("load",), group="text", loop_from=ONCE),
+    Command("type", "typewriter text", line=_build_typewriter_frames, delay=0.45, group="text", loop_from=ONCE),
 ]
 
 _BY_NAME: dict[str, Command] = {}
@@ -432,13 +440,13 @@ async def play_effect(
         return [mid] if mid else []
     if c.line is not None:
         mid = await _play_single(
-            _looped(c.line(arg), loops), send_fn, delay=d, initial_mid=initial_mid, skip=skip
+            _looped(c.line(arg), loops, c.loop_from), send_fn, delay=d, initial_mid=initial_mid, skip=skip
         )
         return [mid] if mid else []
     frames = c.build(arg, rng) if c.build else []
     if not frames:
         return []
     return await _play_multiline(
-        _looped([art.to_blocks(f) for f in frames], loops), send_fn, frame_delay=d,
+        _looped([art.to_blocks(f) for f in frames], loops, c.loop_from), send_fn, frame_delay=d,
         initial_mid=initial_mid, skip=skip,
     )
