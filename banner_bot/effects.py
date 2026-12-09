@@ -1,0 +1,411 @@
+"""Chat commands and their playback.
+
+Every animation is one chat message edited in place (same message id), so
+frames replace each other instead of filling the chat.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Awaitable, Callable
+
+import random
+import time
+from dataclasses import dataclass, field
+
+from . import art
+from .animator import ScrollConfig, iter_scroll_frames
+from .font import render_banner
+
+SendFn = Callable[[str, str | None], Awaitable[str | None]]
+
+_HANGUL_FILLER = "\u3164"
+_NBSP = "\u00a0"
+
+
+def _char_units(ch: str) -> float:
+    """Approximate width of `ch` in Hangul-Filler (U+3164) units in Valorant's font."""
+    if ch in "█░▒▓":
+        return 1.05
+    if ch in ".,'`!|iIl1:; ":
+        return 0.22
+    if ch in "()[]{}/\\-_~^*+<>":
+        return 0.34
+    if ch in "mwMW@":
+        return 0.62
+    if ch == _NBSP:
+        return 0.24
+    return 0.44
+
+
+def pack_single_bubble(
+    rows: list[str],
+    *,
+    line_units: float = 29.8,
+    lead_units: int = 25,
+) -> str:
+    """Pack multiple rows into ONE Valorant chat message using Hangul Filler wrapping.
+
+    A full Valorant chat line is ~31.5 Hangul-Filler units wide. Padding each row
+    to ~29.8 units (safely under 31.5) ensures NO trailing filler ever spills onto
+    the start of the next line, while still forcing the next atomic row to wrap
+    cleanly to column 0.
+    """
+    parts: list[str] = [_HANGUL_FILLER * lead_units]
+    for i, raw in enumerate(rows):
+        row = raw.replace(" ", _NBSP)
+        units = sum(_char_units(ch) for ch in row)
+        if i + 1 < len(rows):
+            pad = max(1, int(line_units - units))
+            parts.append(row + (_HANGUL_FILLER * pad))
+        else:
+            parts.append(row)
+    return " ".join(parts)
+
+
+async def _play_single(
+    frames: list[str],
+    send_fn: SendFn,
+    *,
+    delay: float = 0.55,
+    initial_mid: str | None = None,
+) -> str | None:
+    mid: str | None = initial_mid
+    for i, frame in enumerate(frames):
+        got = await send_fn(frame, mid)
+        if mid is None and got:
+            mid = got
+        if i + 1 < len(frames):
+            await asyncio.sleep(delay)
+    return mid
+
+
+_BLOCKS = set("█▓▒░")
+BUBBLE_WIDTH = 26  # blocks per chat line that never spill (27–28 measured, 26 safe)
+
+
+def pack_block_rows(rows: list[str], width: int = BUBBLE_WIDTH) -> str:
+    """Pack block-character rows into ONE chat message.
+
+    Every row is centred and padded with ░ to exactly `width` blocks and rows are
+    joined with plain spaces. Two rows can't share a chat line, so each wraps onto
+    its own line; the first row can't fit beside the `(Team) Name:` header either.
+    Unlike Hangul-filler padding this never splits a row: Valorant may break a line
+    inside a run of fillers, which staggered wide rows.
+    """
+    out = []
+    for r in rows:
+        r = r[:width]
+        left = (width - len(r)) // 2
+        out.append("░" * left + r + "░" * (width - len(r) - left))
+    return " ".join(out)
+
+
+def pack_rows(rows: list[str]) -> str:
+    if rows and all(set(r) <= _BLOCKS for r in rows):
+        return pack_block_rows(rows)
+    return pack_single_bubble(rows)
+
+
+def _nudge(payload: str) -> str:
+    """Flip one corner cell (░↔▒) so an otherwise identical frame counts as a change."""
+    if payload[:1] == "░":
+        return "▒" + payload[1:]
+    if payload[:1] == "▒":
+        return "░" + payload[1:]
+    return payload + " "
+
+
+async def _play_multiline(
+    frames: list[list[str]],
+    send_fn: SendFn,
+    *,
+    frame_delay: float = 0.55,
+    initial_mid: str | None = None,
+) -> list[str]:
+    """Animate a multi-line graphic inside ONE single chat message ID."""
+    if not frames:
+        return []
+    mid: str | None = initial_mid
+    for f_idx, rows in enumerate(frames):
+        payload = pack_rows(rows)
+        got = await send_fn(payload, mid)
+        if mid is None and got:
+            mid = got
+        if f_idx + 1 < len(frames):
+            await asyncio.sleep(frame_delay)
+    if mid and len(frames) > 1:
+        # An open chat box draws an edit only when a *different* one arrives
+        # after it, so follow the last frame with a near-identical copy.
+        await asyncio.sleep(min(frame_delay, 0.4))
+        await send_fn(_nudge(pack_rows(frames[-1])), mid)
+    return [mid] if mid else []
+
+
+# ── Multi-row LED marqueeing banner (single bubble!) ─────────────────────
+
+
+# (columns per frame, seconds per frame)
+BANNER_SPEEDS = {"slow": (2, 0.5), "normal": (3, 0.4), "fast": (4, 0.35)}
+
+# Edits per animation. Riot quietly drops chat updates when they come too
+# fast, so loops are trimmed to stay under this.
+MAX_EDITS = 40
+
+
+def _looped(frames: list, loops: int) -> list:
+    n = max(1, min(int(loops), MAX_EDITS // max(1, len(frames))))
+    return frames * n
+
+
+async def play_led_marquee_banner(
+    text: str,
+    send_fn: SendFn,
+    *,
+    speed: str = "normal",
+    loops: int = 2,
+    initial_mid: str | None = None,
+    **_legacy,
+) -> list[str]:
+    """LED banner that scrolls right-to-left inside ONE chat bubble."""
+    step, delay = BANNER_SPEEDS.get(speed, BANNER_SPEEDS["normal"])
+    text = (text or "GLHF <3").strip()
+    loops = max(1, int(loops))
+    frames = art.frames_marquee(text, step=step, loops=loops)
+    while len(frames) > MAX_EDITS:  # drop loops first, then scroll faster
+        if loops > 1:
+            loops -= 1
+        else:
+            step += 1
+        frames = art.frames_marquee(text, step=step, loops=loops)
+    return await _play_multiline(
+        [art.to_blocks(f) for f in frames], send_fn, frame_delay=delay, initial_mid=initial_mid
+    )
+
+
+# ── Single-line animations ──────────────────────────────────────────
+
+
+def _build_sparkle_frames(text: str) -> list[str]:
+    label = text.strip() or "cute"
+    return [
+        f". * + {label} + * .",
+        f"* + ~ {label} ~ + *",
+        f"+ ~ * {label} * ~ +",
+        f"~ * + {label} + * ~",
+        f"* + ~ {label} ~ + *",
+    ]
+
+
+def _build_dance_frames(caption: str = "") -> list[str]:
+    tail = f" {caption}" if caption else ""
+    return [
+        f"~ <(^-^)> ~{tail}",
+        f"* \\(^-^)/ *{tail}",
+        f"~ /(^-^)\\ ~{tail}",
+        f"* <(^o^)> *{tail}",
+        f"~ \\(^w^)/ ~{tail}",
+        f"* <(^-^)> <3{tail}",
+    ]
+
+
+def _build_loading_frames(text: str) -> list[str]:
+    label = text.strip() or "carrying"
+    steps = [(2, "20%"), (4, "40%"), (6, "60%"), (8, "80%"), (10, "100%")]
+    frames = []
+    for filled, pct in steps:
+        bar = "█" * filled + "░" * (10 - filled)
+        frames.append(f"[{bar}] {pct} {label}")
+    frames.append(f"* [██████████] {label} ready! <3 *")
+    return frames
+
+
+def _build_typewriter_frames(text: str) -> list[str]:
+    label = text.strip() or "hello <3"
+    frames: list[str] = []
+    step = max(1, len(label) // 8)
+    for i in range(step, len(label) + 1, step):
+        frames.append(f"> {label[:i]}_")
+    if not frames or not frames[-1].startswith(f"> {label}"):
+        frames.append(f"> {label}_")
+    frames.append(f"* {label} *")
+    return frames
+
+
+# ── Command registry ─────────────────────────────────────────────────────
+
+_8BALL = (
+    "it is certain", "without a doubt", "yes, definitely", "ask again after the round",
+    "signs point to yes", "outlook not so good", "my sources say no", "very doubtful",
+    "concentrate and ask again", "yes — if you stop dry peeking",
+)
+
+Builder = Callable[[str, random.Random], list[art.Grid]]
+
+
+@dataclass(frozen=True)
+class Command:
+    name: str
+    help: str
+    build: Builder | None = None          # pixel-art frames (one bubble, edited in place)
+    line: Callable[[str], list[str]] | None = None  # single-line frames
+    text: Callable[[str, random.Random], str] | None = None  # one plain reply
+    aliases: tuple[str, ...] = ()
+    delay: float = 0.6
+    sample_arg: str = ""
+    group: str = "art"
+
+
+def _first(frames_and_result):  # dice/coin builders also return the result
+    return frames_and_result[0]
+
+
+COMMANDS: list[Command] = [
+    # big callouts
+    Command("gg", "big GG", lambda a, r: art.frames_big("GG"), aliases=("ggs",), group="callouts"),
+    Command("ez", "big EZ", lambda a, r: art.frames_big("EZ"), group="callouts"),
+    Command("nt", "big NT", lambda a, r: art.frames_big("NT"), group="callouts"),
+    Command("wp", "big WP", lambda a, r: art.frames_big("WP"), group="callouts"),
+    Command("ty", "big TY", lambda a, r: art.frames_big("TY"), group="callouts"),
+    Command("ace", "flashing ACE (or ;ace TEXT)", lambda a, r: art.frames_ace(a.upper()[:4]), sample_arg="", group="callouts"),
+    Command("count", "3-2-1-GO countdown (;count 5)", lambda a, r: art.frames_countdown(a), delay=1.0, aliases=("countdown",), group="callouts"),
+    Command("wave", "text riding a wave", lambda a, r: art.frames_wave(a or "GLHF"), sample_arg="GLHF", group="callouts"),
+    Command("flip", "flashing inverted text", lambda a, r: art.frames_flip(a or "GG"), aliases=("invert",), sample_arg="EZ", group="callouts"),
+    # sprites
+    Command("skull", "skull with glowing eyes", lambda a, r: art.frames_skull(a), aliases=("dead", "rip"), group="art"),
+    Command("heart", "beating heart", lambda a, r: art.frames_heart(a), aliases=("love",), sample_arg="TY", group="art"),
+    Command("crown", "crown + MVP", lambda a, r: art.frames_crown(a.upper()), aliases=("mvp", "king"), group="art"),
+    Command("fire", "flames", lambda a, r: art.frames_fire(a), aliases=("lit", "onfire"), group="art"),
+    Command("cat", "blinking cat", lambda a, r: art.frames_cat(a), aliases=("kitty", "meow"), group="art"),
+    Command("bunny", "bunny with flopping ears", lambda a, r: art.frames_bunny(a), aliases=("bun",), group="art"),
+    Command("ghost", "floating ghost", lambda a, r: art.frames_ghost(a), aliases=("boo",), group="art"),
+    Command("frog", "frog catching a fly", lambda a, r: art.frames_frog(a), aliases=("ribbit",), group="art"),
+    Command("jett", "kunai volley", lambda a, r: art.frames_jett(a), aliases=("knives", "kunai"), group="art"),
+    Command("star", "shooting star", lambda a, r: art.frames_star(a), aliases=("wish",), group="art"),
+    Command("spike", "spike timer that blows up", lambda a, r: art.frames_spike(a.upper()), aliases=("bomb",), delay=0.8, group="art"),
+    Command("xhair", "crosshair bloom", lambda a, r: art.frames_xhair(a), aliases=("crosshair", "aim"), group="art"),
+    Command("matrix", "falling code rain", lambda a, r: art.frames_matrix(a, r), aliases=("rain",), group="art"),
+    Command("rocket", "rocket launch", lambda a, r: art.frames_rocket(a.upper()), aliases=("launch",), group="art"),
+    Command("trophy", "shining trophy", lambda a, r: art.frames_trophy(a.upper()), aliases=("win",), group="art"),
+    Command("thumbs", "bouncing thumbs up", lambda a, r: art.frames_thumbs(a), aliases=("like", "nice"), group="art"),
+    Command("smile", "winking smiley", lambda a, r: art.frames_smile(a), aliases=("wink",), group="art"),
+    Command("eyes", "eyes looking around", lambda a, r: art.frames_eyes(a), aliases=("look", "sus"), group="art"),
+    Command("bolt", "lightning strike", lambda a, r: art.frames_bolt(a), aliases=("zap",), group="art"),
+    Command("rip", "tombstone rises", lambda a, r: art.frames_rip(a.upper()), aliases=("grave",), group="art"),
+    Command("radar", "radar sweep", lambda a, r: art.frames_radar(a), aliases=("scan",), group="art"),
+    Command("hp", "health bar draining", lambda a, r: art.frames_hp(a), aliases=("health",), delay=0.7, group="art"),
+    Command("clutch", "flashing 1vN (;clutch 3)", lambda a, r: art.frames_clutch(a), sample_arg="4", group="art"),
+    # games
+    Command("dice", "roll a die", lambda a, r: _first(art.frames_dice(a, r)), aliases=("roll",), group="games"),
+    Command("coin", "flip a coin", lambda a, r: _first(art.frames_coin(a, r)), aliases=("flipcoin",), group="games"),
+    Command("8ball", "answers a yes/no question", text=lambda a, r: f"🎱 {r.choice(_8BALL)}", group="games"),
+    # one-line effects (render fine: no alignment needed)
+    Command("sparkle", "sparkly text", line=_build_sparkle_frames, group="text"),
+    Command("dance", "dancing emoticon", line=_build_dance_frames, group="text"),
+    Command("loading", "loading bar", line=_build_loading_frames, aliases=("load",), group="text"),
+    Command("type", "typewriter text", line=_build_typewriter_frames, delay=0.45, group="text"),
+]
+
+_BY_NAME: dict[str, Command] = {}
+for _c in COMMANDS:
+    for _n in (_c.name, *_c.aliases):
+        _BY_NAME[";" + _n] = _c
+
+
+def help_text(disabled: frozenset[str] = frozenset()) -> str:
+    names = " ".join(";" + c.name for c in COMMANDS if c.name not in disabled)
+    return f";banner <text> {names}"[:400]
+
+
+def catalog() -> list[dict[str, str]]:
+    """Every chat command with its group, for the desktop app and ;help."""
+    from .chat_commands import STATS_COMMANDS
+
+    items = [{"name": "banner", "group": "banner", "help": "LED text scrolling right to left"}]
+    items += [{"name": c.name, "group": c.group, "help": c.help} for c in COMMANDS]
+    items += [{"name": n, "group": "stats", "help": h} for n, h in STATS_COMMANDS]
+    return items
+
+
+
+
+def parse_effect_command(
+    body: str, disabled: frozenset[str] = frozenset()
+) -> tuple[str, str] | None:
+    raw = (body or "").strip()
+    if not raw.startswith(";"):
+        return None
+    parts = raw.split(None, 1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if cmd in (";help", ";commands"):
+        return cmd, arg
+    c = _BY_NAME.get(cmd)
+    if c is None or c.name in disabled:
+        return None
+    return cmd, arg
+
+
+@dataclass
+class CommandGate:
+    """Keeps teammates from flooding chat (Riot silently drops messages when you spam).
+
+    One animation at a time, at least `per_user` seconds between one person's
+    commands and `global_gap` seconds between any two.
+    """
+
+    per_user: float = 8.0
+    global_gap: float = 2.5
+    _last_user: dict[str, float] = field(default_factory=dict)
+    _last_any: float = 0.0
+    _busy: bool = False
+
+    def allow(self, who: str, *, exempt: bool = False) -> bool:
+        now = time.monotonic()
+        if self._busy:
+            return False
+        if not exempt:
+            if now - self._last_any < self.global_gap:
+                return False
+            if now - self._last_user.get(who, -1e9) < self.per_user:
+                return False
+        self._last_any = now
+        self._last_user[who] = now
+        return True
+
+    def busy(self, value: bool) -> None:
+        self._busy = value
+
+
+async def play_effect(
+    cmd: str,
+    arg: str,
+    send_fn: SendFn,
+    *,
+    delay: float | None = None,
+    initial_mid: str | None = None,
+    rng: random.Random | None = None,
+    disabled: frozenset[str] = frozenset(),
+    loops: int = 2,
+) -> list[str]:
+    cmd = cmd.lower().strip()
+    rng = rng or random.Random()
+    if cmd in (";help", ";commands"):
+        mid = await send_fn(help_text(disabled), initial_mid)
+        return [mid] if mid else []
+    c = _BY_NAME.get(cmd)
+    if c is None:
+        return []
+    d = c.delay if delay is None else delay
+    if c.text is not None:
+        mid = await send_fn(c.text(arg, rng), initial_mid)
+        return [mid] if mid else []
+    if c.line is not None:
+        mid = await _play_single(_looped(c.line(arg), loops), send_fn, delay=d, initial_mid=initial_mid)
+        return [mid] if mid else []
+    frames = c.build(arg, rng) if c.build else []
+    if not frames:
+        return []
+    return await _play_multiline(
+        _looped([art.to_blocks(f) for f in frames], loops), send_fn, frame_delay=d, initial_mid=initial_mid
+    )

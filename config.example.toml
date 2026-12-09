@@ -1,0 +1,33 @@
+# Copy to config.toml. The desktop app edits this file too.
+
+[bot]
+target_chat = "all"           # all | team | party
+allow_triggers_from = "anyone" # anyone | team | self
+
+[commands]
+banner_speed = "normal"       # slow | normal | fast
+loops = 2                     # times each animation plays (1-5)
+cooldown_user = 8             # seconds between commands per player
+cooldown_global = 2.5
+disabled = []                 # e.g. ["8ball", "rank"]
+
+[live]
+enabled = true
+dry_run = true                # true = log only, false = send to chat
+
+[log]
+enabled = true
+dir = "logs"
+
+[henrik]
+# Free key: https://api.henrikdev.xyz/dashboard/
+api_key = ""
+api_key_env = "HENRIKDEV_API_KEY"
+region = "na"                 # na | eu | ap | kr | br | latam
+
+[smack]
+# Optional auto replies in all chat. Off by default.
+enabled = false
+dry_run = true
+use_llm = false
+api_key_env = "OPENAI_API_KEY"

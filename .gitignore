@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+config.toml
+logs/
+.idea/
+.vscode/
+*.egg-info/
+dist/
+build/
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+# local screenshots and one-off probe scripts
+/_*.png
+/_*.bmp
+scripts/*
+!scripts/preview_art.py
+*.toml.tmp
