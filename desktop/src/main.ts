@@ -296,9 +296,9 @@ function render() {
     appEl.innerHTML = `
       <div class="shell">
         <div class="shell__art" aria-hidden="true"></div>
-        <header class="titlebar" data-tauri-drag-region>
-          <span class="titlebar__brand" data-tauri-drag-region>valorant chat</span>
-          <span class="flash" data-tauri-drag-region></span>
+        <header class="titlebar">
+          <span class="titlebar__brand">valorant chat</span>
+          <span class="flash"></span>
           <button class="icon-btn" data-action="minimize" title="Minimize">${icons.min}</button>
           <button class="icon-btn icon-btn--danger" data-action="close" title="Close">${icons.close}</button>
         </header>
@@ -306,6 +306,13 @@ function render() {
       </div>`;
     shell = appEl.querySelector<HTMLElement>(".shell")!;
     shell.querySelectorAll<HTMLElement>(".titlebar [data-action]").forEach(bindAction);
+    // Move the window from anywhere on the bar except its buttons.
+    shell.querySelector(".titlebar")!.addEventListener("mousedown", (e) => {
+      const ev = e as MouseEvent;
+      if (ev.button !== 0 || (ev.target as HTMLElement).closest("button")) return;
+      ev.preventDefault();
+      win.startDragging().catch((err) => setFlash(`can't move window: ${errText(err)}`, true));
+    });
   }
   paintFlash();
   // Skip identical redraws: replacing buttons every poll would eat clicks.
