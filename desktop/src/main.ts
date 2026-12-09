@@ -36,7 +36,7 @@ type RuntimeStatus = {
 };
 
 type ChatCommand = { name: string; group: string; help: string };
-type View = "home" | "commands" | "settings";
+type View = "home" | "commands" | "settings" | "about";
 
 const GROUPS: [string, string][] = [
   ["banner", "banner"],
@@ -197,6 +197,7 @@ function homeView() {
     <nav class="links">
       <button class="link" data-view="commands">commands <span>${commands.length ? `${on}/${commands.length}` : ""}</span></button>
       <button class="link" data-view="settings">settings <span>${settings.sending ? "" : "test mode"}</span></button>
+      <button class="link link--end" data-view="about">about</button>
     </nav>`;
 }
 
@@ -241,6 +242,20 @@ function settingsView() {
     </div>`;
 }
 
+const CREDITS: [string, string, string][] = [
+  ["made by", "dsk.wtf", "https://dsk.wtf"],
+  ["jett art", "kuro_momo3 on X", "https://x.com/kuro_momo3"],
+  ["chat proxy", "Deceive by molenzwiebel", "https://github.com/molenzwiebel/Deceive"],
+  ["stats", "HenrikDev API", "https://docs.henrikdev.xyz"],
+];
+
+function aboutView() {
+  const rows = CREDITS.map(([label, name, url]) =>
+    row(label, `<button class="link" data-url="${url}">${esc(name)}</button>`),
+  ).join("");
+  return `${header("about", "")}<div class="scroll form">${rows}</div>`;
+}
+
 function header(title: string, hint: string) {
   return `<div class="head"><button class="icon-btn" data-view="home" title="Back">${icons.back}</button><span class="head__title">${title}</span><span class="muted">${hint}</span></div>`;
 }
@@ -263,6 +278,7 @@ function esc(s: string) {
 let lastHtml = "";
 
 function body() {
+  if (view === "about") return aboutView();
   return view === "commands" ? commandsView() : view === "settings" ? settingsView() : homeView();
 }
 
@@ -324,6 +340,12 @@ function bindAction(el: HTMLElement) {
 
 function bind(root: HTMLElement) {
   root.querySelectorAll<HTMLElement>("[data-action]").forEach(bindAction);
+  root.querySelectorAll<HTMLElement>("[data-url]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const url = el.dataset.url!;
+      openUrl(url).catch(() => setFlash(`open ${url} in your browser`, true));
+    }),
+  );
   root.querySelectorAll<HTMLElement>("[data-view]").forEach((el) =>
     el.addEventListener("click", () => {
       view = el.dataset.view as View;

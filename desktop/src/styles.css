@@ -246,6 +246,11 @@ body {
   margin-left: 4px;
 }
 
+.link--end {
+  margin-left: auto;
+  color: var(--muted);
+}
+
 .link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
