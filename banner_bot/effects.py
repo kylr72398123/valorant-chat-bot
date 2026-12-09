@@ -18,6 +18,22 @@ from .animator import ScrollConfig, iter_scroll_frames
 from .font import render_banner
 
 SendFn = Callable[[str, str | None], Awaitable[str | None]]
+# Returns True when another command is waiting: the animation then jumps to
+# its last frame so the queue keeps moving.
+SkipFn = Callable[[], bool]
+
+
+def _never() -> bool:
+    return False
+
+
+async def _send(send_fn: SendFn, text: str, mid: str | None) -> str | None:
+    """One retry after a short pause; a second failure ends the animation."""
+    try:
+        return await send_fn(text, mid)
+    except Exception:
+        await asyncio.sleep(1.0)
+        return await send_fn(text, mid)
 
 _HANGUL_FILLER = "\u3164"
 _NBSP = "\u00a0"
@@ -69,14 +85,20 @@ async def _play_single(
     *,
     delay: float = 0.55,
     initial_mid: str | None = None,
+    skip: SkipFn = _never,
 ) -> str | None:
     mid: str | None = initial_mid
-    for i, frame in enumerate(frames):
-        got = await send_fn(frame, mid)
+    i = 0
+    while i < len(frames):
+        got = await _send(send_fn, frames[i], mid)
         if mid is None and got:
             mid = got
         if i + 1 < len(frames):
             await asyncio.sleep(delay)
+            if skip():
+                i = len(frames) - 1
+                continue
+        i += 1
     return mid
 
 
@@ -122,23 +144,28 @@ async def _play_multiline(
     *,
     frame_delay: float = 0.55,
     initial_mid: str | None = None,
+    skip: SkipFn = _never,
 ) -> list[str]:
     """Animate a multi-line graphic inside ONE single chat message ID."""
     if not frames:
         return []
     mid: str | None = initial_mid
-    for f_idx, rows in enumerate(frames):
-        payload = pack_rows(rows)
-        got = await send_fn(payload, mid)
+    i = 0
+    while i < len(frames):
+        got = await _send(send_fn, pack_rows(frames[i]), mid)
         if mid is None and got:
             mid = got
-        if f_idx + 1 < len(frames):
+        if i + 1 < len(frames):
             await asyncio.sleep(frame_delay)
+            if skip():
+                i = len(frames) - 1
+                continue
+        i += 1
     if mid and len(frames) > 1:
         # An open chat box draws an edit only when a *different* one arrives
         # after it, so follow the last frame with a near-identical copy.
         await asyncio.sleep(min(frame_delay, 0.4))
-        await send_fn(_nudge(pack_rows(frames[-1])), mid)
+        await _send(send_fn, _nudge(pack_rows(frames[-1])), mid)
     return [mid] if mid else []
 
 
@@ -151,6 +178,8 @@ BANNER_SPEEDS = {"slow": (2, 0.5), "normal": (3, 0.4), "fast": (4, 0.35)}
 # Edits per animation. Riot quietly drops chat updates when they come too
 # fast, so loops are trimmed to stay under this.
 MAX_EDITS = 40
+# Banners play once and stay short; long text scrolls faster instead.
+BANNER_MAX_EDITS = 16
 
 
 def _looped(frames: list, loops: int) -> list:
@@ -163,23 +192,20 @@ async def play_led_marquee_banner(
     send_fn: SendFn,
     *,
     speed: str = "normal",
-    loops: int = 2,
     initial_mid: str | None = None,
+    skip: SkipFn = _never,
     **_legacy,
 ) -> list[str]:
-    """LED banner that scrolls right-to-left inside ONE chat bubble."""
+    """LED banner that scrolls right-to-left inside ONE chat bubble, once."""
     step, delay = BANNER_SPEEDS.get(speed, BANNER_SPEEDS["normal"])
     text = (text or "GLHF <3").strip()
-    loops = max(1, int(loops))
-    frames = art.frames_marquee(text, step=step, loops=loops)
-    while len(frames) > MAX_EDITS:  # drop loops first, then scroll faster
-        if loops > 1:
-            loops -= 1
-        else:
-            step += 1
-        frames = art.frames_marquee(text, step=step, loops=loops)
+    frames = art.frames_marquee(text, step=step, loops=1)
+    while len(frames) > BANNER_MAX_EDITS:
+        step += 1
+        frames = art.frames_marquee(text, step=step, loops=1)
     return await _play_multiline(
-        [art.to_blocks(f) for f in frames], send_fn, frame_delay=delay, initial_mid=initial_mid
+        [art.to_blocks(f) for f in frames], send_fn, frame_delay=delay,
+        initial_mid=initial_mid, skip=skip,
     )
 
 
@@ -390,25 +416,29 @@ async def play_effect(
     rng: random.Random | None = None,
     disabled: frozenset[str] = frozenset(),
     loops: int = 2,
+    skip: SkipFn = _never,
 ) -> list[str]:
     cmd = cmd.lower().strip()
     rng = rng or random.Random()
     if cmd in (";help", ";commands"):
-        mid = await send_fn(help_text(disabled), initial_mid)
+        mid = await _send(send_fn, help_text(disabled), initial_mid)
         return [mid] if mid else []
     c = _BY_NAME.get(cmd)
     if c is None:
         return []
     d = c.delay if delay is None else delay
     if c.text is not None:
-        mid = await send_fn(c.text(arg, rng), initial_mid)
+        mid = await _send(send_fn, c.text(arg, rng), initial_mid)
         return [mid] if mid else []
     if c.line is not None:
-        mid = await _play_single(_looped(c.line(arg), loops), send_fn, delay=d, initial_mid=initial_mid)
+        mid = await _play_single(
+            _looped(c.line(arg), loops), send_fn, delay=d, initial_mid=initial_mid, skip=skip
+        )
         return [mid] if mid else []
     frames = c.build(arg, rng) if c.build else []
     if not frames:
         return []
     return await _play_multiline(
-        _looped([art.to_blocks(f) for f in frames], loops), send_fn, frame_delay=d, initial_mid=initial_mid
+        _looped([art.to_blocks(f) for f in frames], loops), send_fn, frame_delay=d,
+        initial_mid=initial_mid, skip=skip,
     )

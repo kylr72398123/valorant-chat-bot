@@ -65,7 +65,7 @@ Most art commands take an optional caption, e.g. `;skull GG`. Stats commands ans
 | `[bot] allow_triggers_from` | `anyone`, `team` or `self` |
 | `[live] dry_run` | `true` logs instead of sending |
 | `[commands] banner_speed` | `slow`, `normal`, `fast` |
-| `[commands] loops` | times each animation plays, 1-5 |
+| `[commands] loops` | times each animation plays, 1-5 (banners always play once) |
 | `[commands] cooldown_user` | seconds between commands per player |
 | `[commands] disabled` | list of command names to ignore |
 | `[henrik] api_key`, `region` | HenrikDev key and default region |
@@ -81,7 +81,7 @@ py -3 scripts/preview_art.py skull -a # print every frame of an animation
 
 ## Notes
 
-- Riot drops chat updates that arrive too fast. Animations are capped at 40 edits; space out commands if they stop updating.
+- Riot drops chat updates that arrive too fast, so animations are capped at 40 edits and banners at 16. Commands play one at a time; one typed during an animation waits its turn and makes the current one skip to its last frame.
 - Automating chat may break Riot's terms of service. Use at your own risk.
 
 ## Credits

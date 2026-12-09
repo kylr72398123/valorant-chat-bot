@@ -789,7 +789,8 @@ def frames_marquee(text: str, *, step: int = 3, loops: int = 2) -> list[Grid]:
         return []
     tw, w = width(g), MAX_W
     finale = frames_banner(text) if tw > w else None
-    end = (w - tw) // 2 if tw <= w else w - tw - 1
+    # long text stops on its tail, starting at a letter edge (glyphs are 5 + 1 gap)
+    end = (w - tw) // 2 if tw <= w else -(-(tw - w) // 6) * -6
     xs: list[int] = []
     for _ in range(max(1, loops) - 1):
         xs += list(range(w - step, -tw, -step))

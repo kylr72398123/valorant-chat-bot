@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from .bot import BannerBot, BotConfig
 from .chat_commands import is_stats_command, try_chat_command
@@ -57,6 +58,16 @@ class HubConfig:
     project_root: Path = field(default_factory=Path.cwd)
 
 
+# Commands waiting longer than this are dropped rather than played late.
+JOB_MAX_WAIT = 25.0
+JOB_QUEUE_SIZE = 3
+# Pause between two commands, and the minimum gap between any two edits.
+JOB_GAP = 0.8
+SEND_GAP = 0.3
+
+Job = Callable[[Callable[[], bool]], Awaitable[Any]]
+
+
 class LiveHub:
     def __init__(self, config: HubConfig):
         self.config = config
@@ -83,6 +94,10 @@ class LiveHub:
         self._local_client: LocalRiotClient | None = None
         self._xmpp_fail_until: float = 0.0
         self._muc_token_blocked: bool = False
+        # Commands play one at a time from this queue, so reading chat never
+        # waits on an animation. Created in run() on the hub's event loop.
+        self._jobs: asyncio.Queue | None = None
+        self._last_send = 0.0
 
     def _status_path(self) -> Path:
         return self.config.project_root / "logs" / "hub-status.json"
@@ -291,6 +306,10 @@ class LiveHub:
         muc_override: str | None = None,
     ) -> str | None:
         """Send only to configured all/team match chat — never whispers."""
+        wait = SEND_GAP - (time.monotonic() - self._last_send)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last_send = time.monotonic()
         muc = muc_override or self._target_muc()
         local = self._local_client
         cid = None
@@ -531,14 +550,34 @@ class LiveHub:
                 self._publish(last_error=str(exc), last_event="handler error")
 
         proxy_poll_task = asyncio.create_task(self._proxy_event_loop(on_msg, stop))
+        self._jobs = asyncio.Queue(maxsize=JOB_QUEUE_SIZE)
+        worker_task = asyncio.create_task(self._job_worker(stop))
 
         try:
             self._publish(last_event="websocket listening")
-            await watch_chat_messages(auth, on_msg, stop_event=stop)
+            failures = 0
+            while not stop.is_set():
+                started = time.monotonic()
+                try:
+                    await watch_chat_messages(auth, on_msg, stop_event=stop)
+                except Exception as exc:
+                    # the Riot Client drops this socket now and then; reconnect
+                    if time.monotonic() - started > 60:
+                        failures = 0
+                    failures += 1
+                    if failures > 10:
+                        raise
+                    print(f"[hub] chat connection lost ({exc}); reconnecting")
+                    await asyncio.sleep(min(2.0 * failures, 10.0))
+                    continue
+                if not stop.is_set():
+                    print("[hub] chat connection closed; reconnecting")
+                    await asyncio.sleep(2.0)
         finally:
             stop.set()
             probe_task.cancel()
             proxy_poll_task.cancel()
+            worker_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await probe_task
             with contextlib.suppress(asyncio.CancelledError):
@@ -598,6 +637,31 @@ class LiveHub:
                         ev["puuid"] = self._self_puuid
                     await on_msg(ev)
             await asyncio.sleep(0.25)
+
+    def _enqueue(self, label: str, job: Job) -> None:
+        if self._jobs is None:
+            return
+        if self._jobs.full():
+            print(f"[hub] {label} skipped (queue full)")
+            return
+        self._jobs.put_nowait((time.monotonic(), label, job))
+
+    async def _job_worker(self, stop: asyncio.Event) -> None:
+        assert self._jobs is not None
+        jobs = self._jobs
+        while not stop.is_set():
+            queued_at, label, job = await jobs.get()
+            if time.monotonic() - queued_at > JOB_MAX_WAIT:
+                print(f"[hub] {label} dropped (waited too long)")
+                continue
+            self._publish(last_event=label)
+            try:
+                # a waiting command fast-forwards the current one
+                await job(lambda: not jobs.empty())
+            except Exception as exc:
+                print(f"[hub] {label} failed: {exc}")
+                self._publish(last_error=str(exc), last_event=f"{label} failed")
+            await asyncio.sleep(JOB_GAP)
 
     async def _handle_msg(self, msg: dict[str, Any], client: LocalRiotClient) -> None:
         mid = str(msg.get("id") or msg.get("mid") or "")
@@ -674,16 +738,14 @@ class LiveHub:
                 if not self._gate.allow(who, exempt=is_self):
                     print(f"[hub] {cmd} from {who} skipped (cooldown)")
                     return
-                self._publish(last_event=f"{cmd} from {who}")
-                self._gate.busy(True)
-                try:
-                    await play_effect(
+                self._enqueue(
+                    f"{cmd} from {who}",
+                    lambda skip, cmd=cmd, arg=arg, initial_mid=initial_mid: play_effect(
                         cmd, arg, send_fn, initial_mid=initial_mid,
                         disabled=self.config.disabled_commands,
-                        loops=self.config.loops,
-                    )
-                finally:
-                    self._gate.busy(False)
+                        loops=self.config.loops, skip=skip,
+                    ),
+                )
                 return
 
             text = self.banner.parse_command(body)
@@ -695,18 +757,13 @@ class LiveHub:
                 if not self._gate.allow(who, exempt=is_self):
                     print(f"[hub] ;banner from {who} skipped (cooldown)")
                     return
-                self._publish(last_event=f";banner from {who}")
-                self._gate.busy(True)
-                try:
-                    await play_led_marquee_banner(
-                        text,
-                        send_fn,
-                        speed=self.config.banner_speed,
-                        loops=self.config.loops,
-                        initial_mid=initial_mid,
-                    )
-                finally:
-                    self._gate.busy(False)
+                self._enqueue(
+                    f";banner from {who}",
+                    lambda skip, text=text, initial_mid=initial_mid: play_led_marquee_banner(
+                        text, send_fn, speed=self.config.banner_speed,
+                        initial_mid=initial_mid, skip=skip,
+                    ),
+                )
                 return
 
         if self.config.commands_enabled and is_stats_command(body, self.config.disabled_commands):
@@ -719,20 +776,23 @@ class LiveHub:
 
             if not self._gate.allow(who, exempt=is_self):
                 return
-            # HenrikDev calls block, so run them off the event loop.
-            handled = await asyncio.to_thread(
-                try_chat_command,
-                body,
-                api=self._api,
-                send=send_line,
-                henrik=self._henrik,
-                sender_puuid=str(msg.get("puuid") or ""),
-                disabled=self.config.disabled_commands,
-            )
-            if handled:
-                print(f"[hub] command from {who}: {body}")
-                self._publish(last_event=f"cmd from {who}")
-                return
+            sender_puuid = str(msg.get("puuid") or "")
+
+            async def stats_job(_skip) -> None:
+                # HenrikDev calls block, so run them off the event loop.
+                await asyncio.to_thread(
+                    try_chat_command,
+                    body,
+                    api=self._api,
+                    send=send_line,
+                    henrik=self._henrik,
+                    sender_puuid=sender_puuid,
+                    disabled=self.config.disabled_commands,
+                )
+
+            print(f"[hub] command from {who}: {body}")
+            self._enqueue(f"{body.split()[0]} from {who}", stats_job)
+            return
 
         if self.smack.should_reply(msg, self._self_puuid):
             enemy = msg.get("game_name") or msg.get("name") or "enemy"
