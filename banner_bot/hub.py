@@ -612,7 +612,7 @@ class LiveHub:
                 continue
             if url != last_url:
                 last_url = url
-                since = 0
+                since = -1  # skip what the proxy saw before we connected
 
             def _fetch(u: str, s: int) -> dict[str, Any] | None:
                 try:
@@ -627,7 +627,13 @@ class LiveHub:
                     return None
                 return None
 
-            data = await asyncio.to_thread(_fetch, url, since)
+            data = await asyncio.to_thread(_fetch, url, max(since, 0))
+            if since < 0:
+                # old chat would replay commands that already ran
+                if data:
+                    since = int(data.get("latest") or 0)
+                await asyncio.sleep(0.25)
+                continue
             if data and isinstance(data.get("events"), list):
                 for ev in data["events"]:
                     seq = int(ev.get("seq") or 0)
