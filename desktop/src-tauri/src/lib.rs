@@ -21,12 +21,63 @@ impl Serialize for AppError {
     }
 }
 
+#[cfg_attr(feature = "bundled", allow(dead_code))]
 fn looks_like_root(dir: &Path) -> bool {
     dir.join("config.toml").is_file()
         || dir.join("config.example.toml").is_file()
         || (dir.join("banner_bot").is_dir() && dir.join("desktop").is_dir())
 }
 
+// Release builds carry the bot and a starter config, and keep their files in
+// the app data folder, so the exe works on its own.
+#[cfg(feature = "bundled")]
+const BOT_EXE: &[u8] = include_bytes!("../bin/banner-bot.exe");
+#[cfg(feature = "bundled")]
+const EXAMPLE_CONFIG: &str = include_str!("../../../config.example.toml");
+
+#[cfg(feature = "bundled")]
+fn project_root(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Message(format!("app data folder: {e}")))?;
+    fs::create_dir_all(&dir).map_err(|e| AppError::Message(format!("app data folder: {e}")))?;
+    let cfg = dir.join("config.toml");
+    if !cfg.exists() {
+        fs::write(&cfg, EXAMPLE_CONFIG)
+            .map_err(|e| AppError::Message(format!("write config: {e}")))?;
+    }
+    Ok(dir)
+}
+
+/// Writes the embedded bot exe once per version and returns its path.
+#[cfg(feature = "bundled")]
+fn bundled_bot(root: &Path) -> Result<PathBuf, AppError> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    BOT_EXE.hash(&mut h);
+    let name = format!("banner-bot-{:016x}.exe", h.finish());
+    let dir = root.join("bin");
+    let path = dir.join(&name);
+    if fs::metadata(&path).map(|m| m.len() == BOT_EXE.len() as u64).unwrap_or(false) {
+        return Ok(path);
+    }
+    fs::create_dir_all(&dir).map_err(|e| AppError::Message(format!("bot folder: {e}")))?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, BOT_EXE).map_err(|e| AppError::Message(format!("unpack bot: {e}")))?;
+    fs::rename(&tmp, &path).map_err(|e| AppError::Message(format!("unpack bot: {e}")))?;
+    // old versions; ignore ones still running
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy() != name.as_str() {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(path)
+}
+
+#[cfg(not(feature = "bundled"))]
 fn project_root(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -522,6 +573,7 @@ fn build_runtime_status(root: &Path) -> RuntimeStatus {
     status
 }
 
+#[cfg_attr(feature = "bundled", allow(dead_code))]
 fn python_exe_from_launcher(root: &Path) -> Option<PathBuf> {
     let mut probe = Command::new("py");
     probe
@@ -543,6 +595,7 @@ fn python_exe_from_launcher(root: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
+#[cfg_attr(feature = "bundled", allow(dead_code))]
 fn windowless_python(exe: PathBuf) -> PathBuf {
     // pythonw.exe never opens a console window.
     let name = exe
@@ -560,6 +613,12 @@ fn windowless_python(exe: PathBuf) -> PathBuf {
     exe
 }
 
+#[cfg(feature = "bundled")]
+fn resolve_python(root: &Path) -> Result<(PathBuf, Vec<String>), AppError> {
+    Ok((bundled_bot(root)?, vec!["live".to_string()]))
+}
+
+#[cfg(not(feature = "bundled"))]
 fn resolve_python(root: &Path) -> Result<(PathBuf, Vec<String>), AppError> {
     let module_args = vec![
         "-m".to_string(),

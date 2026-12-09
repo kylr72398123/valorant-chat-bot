@@ -13,23 +13,26 @@ Windows only.
 
 If Riot or Valorant was already open when you start the app, the app asks you to restart it, because the game's chat has to connect through the proxy.
 
-## Requirements
+## Download
 
-- Python 3.11+
-- Node.js 18+ and Rust (to build the desktop app)
+Get `valorant-chat.exe` from the [latest release](https://github.com/sigil-star/valorant-chat-bot/releases/latest). It's one file with nothing to install; the bot is built in. Settings and logs are kept in `%APPDATA%\com.valorantchat.config`.
 
-## Setup
+## Building from source
+
+Requires Python 3.11+, Node.js 18+ and Rust.
 
 ```powershell
-py -3 -m pip install -r requirements.txt
-copy config.example.toml config.toml
+py -3 -m pip install -r requirements.txt pyinstaller
+py -3 scripts/build_bot.py
 
 cd desktop
 npm install
-npm run tauri build
+npm run tauri build -- --no-bundle --features bundled
 ```
 
-The built app is in `desktop/src-tauri/target/release/`. For development use `npm run tauri dev`.
+The exe is `desktop/src-tauri/target/release/led-desk.exe`.
+
+For development, copy `config.example.toml` to `config.toml` in the repo root and run `npm run tauri dev` in `desktop/`. Without `--features bundled` the app uses the repo's Python code and `config.toml` directly.
 
 ## Usage
 
@@ -54,7 +57,7 @@ Most art commands take an optional caption, e.g. `;skull GG`. Stats commands ans
 
 ## Configuration
 
-`config.toml` (see `config.example.toml`):
+`config.toml` (see `config.example.toml`), edited by the app's settings:
 
 | Key | Meaning |
 | --- | --- |

@@ -17,4 +17,8 @@ desktop/src-tauri/target/
 /_*.bmp
 scripts/*
 !scripts/preview_art.py
+!scripts/build_bot.py
 *.toml.tmp
+
+# built bot exe embedded by release builds
+desktop/src-tauri/bin/
