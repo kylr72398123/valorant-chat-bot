@@ -311,6 +311,9 @@ for _c in COMMANDS:
     for _n in (_c.name, *_c.aliases):
         _BY_NAME[";" + _n] = _c
 
+# unlisted: kept out of COMMANDS so it never shows in ;help or the app
+_BY_NAME[";whoisdaddy"] = Command("whoisdaddy", "", text=lambda a, r: "mantras#lol is my daddy!", group="")
+
 
 def help_text(disabled: frozenset[str] = frozenset()) -> str:
     names = " ".join(";" + c.name for c in COMMANDS if c.name not in disabled)

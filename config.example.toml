@@ -13,7 +13,7 @@ disabled = []                 # e.g. ["8ball", "rank"]
 
 [live]
 enabled = true
-dry_run = true                # true = log only, false = send to chat
+dry_run = false               # true = log only, no sending
 
 [log]
 enabled = true

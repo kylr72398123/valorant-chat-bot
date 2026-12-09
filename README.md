@@ -38,7 +38,7 @@ For development, copy `config.example.toml` to `config.toml` in the repo root an
 
 1. Open the app and click **launch**. It starts the Riot Client and Valorant through the proxy, then attaches the bot.
 2. Join a match and type `;help` in chat.
-3. Open **settings** in the app to choose the chat, who can use commands, loops and cooldown, and to turn sending on. Sending is off by default (test mode).
+3. Open **settings** in the app to choose the chat, who can use commands, loops and cooldown. Turn off **send to chat** to only log commands without posting.
 
 For stats commands, paste a HenrikDev key in settings. Keys are free at https://api.henrikdev.xyz/dashboard/. The key is stored only in your local `config.toml`, which is git-ignored.
 

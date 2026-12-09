@@ -144,7 +144,7 @@ pub struct DeskSettings {
 impl Default for DeskSettings {
     fn default() -> Self {
         Self {
-            sending: false,
+            sending: true,
             target_chat: "all".into(),
             allow_triggers_from: "anyone".into(),
             banner_speed: "normal".into(),
@@ -220,7 +220,7 @@ fn load_settings_from_toml(path: &Path) -> Result<DeskSettings, AppError> {
         .unwrap_or_default();
 
     Ok(DeskSettings {
-        sending: value_bool(&live, "enabled", false) && !value_bool(&live, "dry_run", true),
+        sending: value_bool(&live, "enabled", true) && !value_bool(&live, "dry_run", false),
         target_chat: value_str(&bot, "target_chat", "all"),
         allow_triggers_from: value_str(&bot, "allow_triggers_from", "anyone"),
         banner_speed: value_str(&cmds, "banner_speed", "normal"),

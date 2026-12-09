@@ -84,7 +84,7 @@ let theme: "dark" | "light" = localStorage.getItem(THEME_KEY) === "light" ? "lig
 document.documentElement.setAttribute("data-theme", theme);
 
 let settings: DeskSettings = {
-  sending: false,
+  sending: true,
   targetChat: "all",
   allowTriggersFrom: "anyone",
   bannerSpeed: "normal",

@@ -36,7 +36,7 @@ class BotConfig:
     fill: str = "█"
     empty: str = "░"
     live_enabled: bool = False
-    dry_run: bool = True
+    dry_run: bool = False
     allow_message_edit: bool = False
     max_message_chars: int = DEFAULT_MAX_MESSAGE_CHARS
 
@@ -290,6 +290,6 @@ def load_config_toml(path: str) -> BotConfig:
         fill=font.get("fill", "█"),
         empty=font.get("empty", "░"),
         live_enabled=bool(live.get("enabled", False)),
-        dry_run=bool(live.get("dry_run", True)),
+        dry_run=bool(live.get("dry_run", False)),
         allow_message_edit=bool(live.get("allow_message_edit", False)),
     )
