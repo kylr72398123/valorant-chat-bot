@@ -435,18 +435,56 @@ def frames_jett(caption: str) -> list[Grid]:
     return captioned(frames, caption)
 
 
+BIG_STAR = [
+    "......#......",
+    "......#......",
+    ".....###.....",
+    ".....###.....",
+    "#############",
+    ".###########.",
+    "...#######...",
+    "...#######...",
+    "..####.####..",
+    "..###...###..",
+    ".##.......##.",
+]
+
+SMALL_STAR = [
+    "..#..",
+    ".###.",
+    "#####",
+    ".###.",
+    ".#.#.",
+]
+
+
 def frames_star(caption: str) -> list[Grid]:
-    lane = MAX_W
-    frames = []
-    for i, x in enumerate((0, 5, 10, 15, 17)):
-        sky = shift(STAR, x, lane)
-        # sparkle trail fading behind the star
-        for t, dx in enumerate((2, 5, 8)):
-            tx = x - dx
-            if 0 <= tx < lane:
-                r = 3 + (t % 2)
-                sky[r] = sky[r][:tx] + "+" + sky[r][tx + 1 :]
-        frames.append(sky)
+    """A shooting star streaks in with a fading tail, lands big and twinkles."""
+    w, h = MAX_W, len(BIG_STAR)
+    bx = (w - width(BIG_STAR)) // 2
+    frames: list[Grid] = []
+    # the small star flies in from the top left, tail trailing up-left
+    for sx, sy, tail in ((0, 0, 0), (5, 2, 6), (10, 4, 10)):
+        canvas = [list("." * w) for _ in range(h)]
+        for t in range(1, tail + 1):
+            tx, ty = sx - t, sy + 2 - (t + 1) // 2
+            _plot(canvas, tx, ty, "=" if t <= tail // 3 else "+")
+        _paste(canvas, SMALL_STAR, sx, sy)
+        frames.append(["".join(r) for r in canvas])
+    # lands big with a burst
+    left, right = bx - 3, bx + width(BIG_STAR) + 2
+    burst = [list(r) for r in shift(BIG_STAR, bx, w)]
+    for x, y in ((left, 1), (right, 1), (left - 1, 5), (right + 1, 5), (left + 1, 9), (right - 1, 9)):
+        _plot(burst, x, y, "+")
+    frames.append(["".join(r) for r in burst])
+    # loop from here: two sparkles trade places
+    for spots in (((left, 2), (right, 7)), ((right, 2), (left, 7))):
+        tw = [list(r) for r in shift(BIG_STAR, bx, w)]
+        for x, y in spots:
+            _plot(tw, x, y, "#")
+            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                _plot(tw, nx, ny, "+")
+        frames.append(["".join(r) for r in tw])
     return captioned(frames, caption)
 
 
@@ -496,14 +534,55 @@ def frames_countdown(arg: str) -> list[Grid]:
     return frames
 
 
+def _plot(canvas: list[list[str]], x: int, y: int, c: str) -> None:
+    if 0 <= y < len(canvas) and 0 <= x < len(canvas[0]) and canvas[y][x] == ".":
+        canvas[y][x] = c
+
+
+def _paste(canvas: list[list[str]], sprite: Grid, x: int, y: int) -> None:
+    for dy, r in enumerate(sprite):
+        for dx, c in enumerate(r):
+            if c != "." and 0 <= y + dy < len(canvas) and 0 <= x + dx < len(canvas[0]):
+                canvas[y + dy][x + dx] = c
+
+
 def frames_big(text: str) -> list[Grid]:
-    """Big two-letter callouts (GG, EZ, NT…) with a left-to-right wipe-in."""
-    g = fit_text(text) or text_grid(text[:4])
-    w = width(g)
+    """Big callouts (GG, EZ, NT…): letters drop in one by one, then hop."""
+    tokens = _normalize_tokens(text)[:4]
+    big = fit_text(text) is not None and width(text_grid(text)) * 2 <= MAX_W
+    letters = [scale2(glyph_rows(t)) if big else glyph_rows(t) for t in tokens]
+    if not letters:
+        return []
+    gap = 2 if big else 1
+    lh = len(letters[0])
+    h = lh + 2  # spare rows: one above for the hop, one below for the bounce
+    xs, x = [], 0
+    for g in letters:
+        xs.append(x)
+        x += width(g) + gap
+    w = x - gap
+
+    def scene(ys: list[int | None]) -> Grid:
+        canvas = [list("." * w) for _ in range(h)]
+        for g, gx, gy in zip(letters, xs, ys):
+            if gy is not None:
+                _paste(canvas, g, gx, gy)
+        return ["".join(r) for r in canvas]
+
+    rest, hop = 1, 0
+    # each letter falls (offscreen, low, bounce up, settle), staggered by one frame
+    fall = [-lh + 2, rest + 1, rest]
+    n = len(letters)
     frames = []
-    for cut in (w // 3, 2 * w // 3):
-        frames.append([r[:cut] + "." * (w - cut) for r in g])
-    frames += [invert(g), g]
+    for f in range(len(fall) + n - 1):
+        ys = []
+        for i in range(n):
+            k = f - i
+            ys.append(None if k < 0 else fall[min(k, len(fall) - 1)])
+        frames.append(scene(ys))
+    # loop from here: everyone hops and lands
+    frames.append(scene([hop] * n))
+    frames.append(scene([rest] * n))
     return frames
 
 

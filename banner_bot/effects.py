@@ -296,11 +296,11 @@ def _first(frames_and_result):  # dice/coin builders also return the result
 
 COMMANDS: list[Command] = [
     # big callouts
-    Command("gg", "big GG", lambda a, r: art.frames_big("GG"), aliases=("ggs",), group="callouts", loop_from=2),
-    Command("ez", "big EZ", lambda a, r: art.frames_big("EZ"), group="callouts", loop_from=2),
-    Command("nt", "big NT", lambda a, r: art.frames_big("NT"), group="callouts", loop_from=2),
-    Command("wp", "big WP", lambda a, r: art.frames_big("WP"), group="callouts", loop_from=2),
-    Command("ty", "big TY", lambda a, r: art.frames_big("TY"), group="callouts", loop_from=2),
+    Command("gg", "big GG", lambda a, r: art.frames_big("GG"), aliases=("ggs",), group="callouts", loop_from=-2),
+    Command("ez", "big EZ", lambda a, r: art.frames_big("EZ"), group="callouts", loop_from=-2),
+    Command("nt", "big NT", lambda a, r: art.frames_big("NT"), group="callouts", loop_from=-2),
+    Command("wp", "big WP", lambda a, r: art.frames_big("WP"), group="callouts", loop_from=-2),
+    Command("ty", "big TY", lambda a, r: art.frames_big("TY"), group="callouts", loop_from=-2),
     Command("ace", "flashing ACE (or ;ace TEXT)", lambda a, r: art.frames_ace(a.upper()[:4]), sample_arg="", group="callouts"),
     Command("count", "3-2-1-GO countdown (;count 5)", lambda a, r: art.frames_countdown(a), delay=1.0, aliases=("countdown",), group="callouts", loop_from=ONCE),
     Command("wave", "text riding a wave", lambda a, r: art.frames_wave(a or "GLHF"), sample_arg="GLHF", group="callouts"),
@@ -315,7 +315,7 @@ COMMANDS: list[Command] = [
     Command("ghost", "floating ghost", lambda a, r: art.frames_ghost(a), aliases=("boo",), group="art"),
     Command("frog", "frog catching a fly", lambda a, r: art.frames_frog(a), aliases=("ribbit",), group="art"),
     Command("jett", "kunai volley", lambda a, r: art.frames_jett(a), aliases=("knives", "kunai"), group="art"),
-    Command("star", "shooting star", lambda a, r: art.frames_star(a), aliases=("wish",), group="art", loop_from=ONCE),
+    Command("star", "shooting star", lambda a, r: art.frames_star(a), aliases=("wish",), group="art", loop_from=4),
     Command("spike", "spike timer that blows up", lambda a, r: art.frames_spike(a.upper()), aliases=("bomb",), delay=0.8, group="art", loop_from=ONCE),
     Command("xhair", "crosshair bloom", lambda a, r: art.frames_xhair(a), aliases=("crosshair", "aim"), group="art"),
     Command("matrix", "falling code rain", lambda a, r: art.frames_matrix(a, r), aliases=("rain",), group="art"),
