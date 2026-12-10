@@ -79,6 +79,14 @@ py -3 -m banner_bot demo "GLHF <3"    # preview a banner in the terminal
 py -3 scripts/preview_art.py skull -a # print every frame of an animation
 ```
 
+## Troubleshooting
+
+- **"Chat service unavailable" in Riot:** the proxy uses the hostname `deceive-localhost.molenzwiebel.xyz`, which points to your own PC. Some networks and DNS filters block it. Add this line to `C:\Windows\System32\drivers\etc\hosts` (open Notepad as administrator), then restart through the app:
+
+  ```
+  127.0.0.1 deceive-localhost.molenzwiebel.xyz
+  ```
+
 ## Notes
 
 - Riot drops chat updates that arrive too fast, so animations are capped at 40 edits and banners at 16. Commands play one at a time; one typed during an animation waits its turn and makes the current one skip to its last frame.
@@ -90,3 +98,4 @@ py -3 scripts/preview_art.py skull -a # print every frame of an animation
 - Background chibi Jett art by [kuro_momo3](https://x.com/kuro_momo3).
 - The proxy approach and its localhost certificate come from [Deceive](https://github.com/molenzwiebel/Deceive) by molenzwiebel.
 - Stats from the [HenrikDev Valorant API](https://github.com/Henrik-3/unofficial-valorant-api).
+- Thanks to [kylr72398123](https://github.com/kylr72398123) for fixing Riot Client installs on other drives and the crash before chat connects, and for the hosts-file fix above.

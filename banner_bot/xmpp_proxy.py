@@ -69,8 +69,8 @@ def find_riot_client_exe() -> Path | None:
     candidates = list(RIOT_CLIENT_PATHS)
     try:
         data = json.loads(installs.read_text(encoding="utf-8"))
-        candidates[:0] = [Path(data[k]) for k in ("rc_live", "rc_default") if data.get(k)]
-    except (OSError, ValueError):
+        candidates[:0] = [Path(data[k]) for k in ("rc_live", "rc_default") if isinstance(data.get(k), str)]
+    except (OSError, ValueError, AttributeError):
         pass
     for p in candidates:
         if p.is_file():
