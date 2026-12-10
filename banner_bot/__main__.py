@@ -109,19 +109,40 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "proxy":
-        from .xmpp_proxy import RiotXmppProxy, launch_valorant_with_proxy
+        from pathlib import Path
+
+        from .xmpp_proxy import (
+            RiotXmppProxy,
+            launch_valorant_with_proxy,
+            replace_previous_proxy,
+            riot_client_running,
+        )
+
+        launch = getattr(args, "launch", False)
 
         async def _run_proxy() -> None:
+            if launch:
+                await asyncio.to_thread(replace_previous_proxy, Path("logs") / "proxy.pid")
             proxy = RiotXmppProxy(on_log=lambda m: print(f"[proxy] {m}", flush=True))
             st = await proxy.start()
-            if getattr(args, "launch", False):
-                launch_valorant_with_proxy(st.config_port)
+            try:
+                if not launch:
+                    await asyncio.Event().wait()
+                    return
+                await asyncio.to_thread(launch_valorant_with_proxy, st.config_port)
                 print(
                     f"[proxy] launched Valorant with --client-config-url=http://127.0.0.1:{st.config_port}",
                     flush=True,
                 )
-            try:
-                await asyncio.Event().wait()
+                # Riot only uses this proxy for the session we launched: once it
+                # closes, stop too, so a Riot opened some other way isn't mistaken
+                # for one going through us.
+                await asyncio.sleep(30)
+                gone = 0
+                while gone < 3:
+                    await asyncio.sleep(5)
+                    gone = 0 if await asyncio.to_thread(riot_client_running) else gone + 1
+                print("[proxy] Riot Client closed; stopping", flush=True)
             finally:
                 await proxy.stop()
 

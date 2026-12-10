@@ -81,11 +81,13 @@ py -3 scripts/preview_art.py skull -a # print every frame of an animation
 
 ## Troubleshooting
 
-- **"Chat service unavailable" in Riot:** the proxy uses the hostname `deceive-localhost.molenzwiebel.xyz`, which points to your own PC. Some networks and DNS filters block it. Add this line to `C:\Windows\System32\drivers\etc\hosts` (open Notepad as administrator), then restart through the app:
+- **"Chat service unavailable" in Riot, or the app says your network blocks its chat address:** the proxy uses the hostname `deceive-localhost.molenzwiebel.xyz`, which points to your own PC. Some routers and DNS filters block it. Click **fix** in the app (Windows asks for admin), or add this line to `C:\Windows\System32\drivers\etc\hosts` yourself, then restart Riot from the app:
 
   ```
   127.0.0.1 deceive-localhost.molenzwiebel.xyz
   ```
+
+- **"riot client was opened outside the app":** Riot has to be started by the app so its chat goes through the proxy. Click **restart riot client**.
 
 ## Notes
 

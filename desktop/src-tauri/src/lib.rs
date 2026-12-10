@@ -369,6 +369,12 @@ pub struct RuntimeStatus {
     pub riot_lockfile: bool,
     /// Riot's chat is going through our proxy (Riot was started by the app).
     pub proxy_active: bool,
+    /// Riot's chat is connected through the proxy.
+    pub proxy_chat: bool,
+    /// This PC can't resolve the proxy's chat hostname, so Riot's chat can't reach it.
+    pub chat_blocked: bool,
+    /// Why Riot's chat didn't get through the proxy, if the proxy saw it fail.
+    pub chat_error: String,
     pub valorant_running: bool,
     pub riot_session: bool,
     pub game_name: String,
@@ -402,21 +408,27 @@ fn riot_running() -> bool {
     lockfile && process_running("RiotClientServices.exe")
 }
 
-/// Is the XMPP proxy that the app launched still listening? Riot started any
-/// other way (Windows start-up, desktop shortcut) bypasses it, and then the
-/// bot can't post in match chat.
-fn proxy_active(root: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(root.join("logs").join("proxy-status.json")) else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    let Some(port) = v.get("config_port").and_then(|p| p.as_u64()).filter(|p| *p > 0 && *p < 65536) else {
-        return false;
-    };
+/// The status file of the proxy the app launched, if it is still listening. Riot
+/// started any other way (Windows start-up, desktop shortcut) bypasses it, and
+/// then the bot can't post in match chat.
+fn read_live_proxy(root: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(root.join("logs").join("proxy-status.json")).ok()?;
+    let v = serde_json::from_str::<Value>(&raw).ok()?;
+    let port = v.get("config_port").and_then(|p| p.as_u64()).filter(|p| *p > 0 && *p < 65536)?;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
-    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).ok()?;
+    Some(v)
+}
+
+/// Riot reaches the proxy through this name; it has to resolve to this PC.
+const CHAT_DOMAIN: &str = "deceive-localhost.molenzwiebel.xyz";
+
+fn chat_domain_resolves() -> bool {
+    use std::net::ToSocketAddrs;
+    (CHAT_DOMAIN, 443)
+        .to_socket_addrs()
+        .map(|mut a| a.any(|a| a.ip().is_loopback()))
+        .unwrap_or(false)
 }
 
 #[cfg(windows)]
@@ -513,7 +525,14 @@ fn build_runtime_status(root: &Path) -> RuntimeStatus {
         ..RuntimeStatus::default()
     };
     if status.riot_lockfile {
-        status.proxy_active = proxy_active(root);
+        if let Some(p) = read_live_proxy(root) {
+            status.proxy_active = true;
+            status.proxy_chat = p.get("xmpp_connected").and_then(Value::as_bool).unwrap_or(false);
+            status.chat_error = json_str(&p, "chat_error");
+            // the proxy checked when Riot started; recheck so the warning clears once fixed
+            let blocked = p.get("dns_ok").and_then(Value::as_bool) == Some(false);
+            status.chat_blocked = blocked && !status.proxy_chat && !chat_domain_resolves();
+        }
         status.valorant_running = process_running("VALORANT-Win64-Shipping.exe");
     }
 
@@ -538,7 +557,6 @@ fn build_runtime_status(root: &Path) -> RuntimeStatus {
         }
     }
 
-    let hint_l = status.hint.to_ascii_lowercase();
     status.label = if !status.riot_lockfile {
         "riot offline".into()
     } else if !attached {
@@ -547,8 +565,6 @@ fn build_runtime_status(root: &Path) -> RuntimeStatus {
         "attached · dry-run".into()
     } else if status.chat_ready {
         format!("attached · {} live", if status.chat_target.is_empty() { "chat" } else { &status.chat_target })
-    } else if hint_l.contains("blocked") || hint_l.contains("token") {
-        "attached · all/team blocked".into()
     } else {
         format!(
             "attached · waiting for {}",
@@ -736,6 +752,65 @@ fn stop_hub(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
     Ok(build_runtime_status(&root))
 }
 
+/// Point the chat hostname at this PC in the hosts file. Windows shows its own
+/// admin prompt; nothing changes if the user declines.
+#[tauri::command]
+fn fix_chat_dns() -> Result<bool, AppError> {
+    if chat_domain_resolves() {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = hosts_fix_script("\"$env:SystemRoot\\System32\\drivers\\etc\\hosts\"");
+        let encoded = base64_utf16le(&script);
+        let outer = format!(
+            "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden \
+             -ArgumentList '-NoProfile','-EncodedCommand','{encoded}'"
+        );
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &outer])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| AppError::Message(format!("powershell: {e}")))?;
+        if !out.status.success() {
+            return Err(AppError::Message("admin permission was declined".into()));
+        }
+    }
+    Ok(chat_domain_resolves())
+}
+
+/// Adds the hosts line once (no duplicate on a second run) and flushes the DNS cache.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hosts_fix_script(hosts: &str) -> String {
+    format!(
+        "$h = {hosts}; \
+         if (-not (Select-String -Path $h -Pattern '^\\s*127\\.0\\.0\\.1\\s+{d}' -Quiet)) {{ \
+           Add-Content -Path $h -Value \"`r`n127.0.0.1 {d}\" }}; \
+         ipconfig /flushdns | Out-Null; exit 0",
+        d = CHAT_DOMAIN
+    )
+}
+
+/// PowerShell's -EncodedCommand takes base64 of UTF-16LE text.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn base64_utf16le(text: &str) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[tauri::command]
 fn launch_valorant(app: tauri::AppHandle) -> Result<String, AppError> {
     let root = project_root(&app)?;
@@ -820,6 +895,7 @@ pub fn run() {
             start_hub,
             stop_hub,
             launch_valorant,
+            fix_chat_dns,
             list_commands
         ])
         .run(tauri::generate_context!())
@@ -892,21 +968,48 @@ mod proxy_tests {
     use super::*;
 
     #[test]
+    fn base64_matches_powershell() {
+        // [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("hi!"))
+        assert_eq!(base64_utf16le("hi!"), "aABpACEA");
+        assert_eq!(base64_utf16le("ab"), "YQBiAA==");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hosts_fix_adds_the_line_once() {
+        let file = std::env::temp_dir().join(format!("ledhosts-{}", std::process::id()));
+        fs::write(&file, "# sample hosts\r\n127.0.0.1 localhost").unwrap();
+        let script = hosts_fix_script(&format!("'{}'", file.display()));
+        for _ in 0..2 {
+            let ok = Command::new("powershell")
+                .args(["-NoProfile", "-EncodedCommand", &base64_utf16le(&script)])
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches(&format!("127.0.0.1 {CHAT_DOMAIN}")).count(), 1, "{text}");
+        assert!(text.starts_with("# sample hosts"));
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
     fn proxy_active_only_when_its_port_listens() {
         let root = std::env::temp_dir().join(format!("ledproxy-{}", std::process::id()));
         fs::create_dir_all(root.join("logs")).unwrap();
-        assert!(!proxy_active(&root), "no status file = not active");
+        assert!(!read_live_proxy(&root).is_some(), "no status file = not active");
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let status = root.join("logs").join("proxy-status.json");
         fs::write(&status, format!("{{\"config_port\": {port}}}")).unwrap();
-        assert!(proxy_active(&root), "listening port = active");
+        assert!(read_live_proxy(&root).is_some(), "listening port = active");
 
         drop(listener);
-        assert!(!proxy_active(&root), "stale file from a dead proxy = not active");
+        assert!(!read_live_proxy(&root).is_some(), "stale file from a dead proxy = not active");
         fs::write(&status, "not json").unwrap();
-        assert!(!proxy_active(&root));
+        assert!(!read_live_proxy(&root).is_some());
         let _ = fs::remove_dir_all(&root);
     }
 }

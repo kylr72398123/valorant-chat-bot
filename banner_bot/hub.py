@@ -18,7 +18,6 @@ from .riot_client import LocalRiotClient, read_lockfile, watch_chat_messages
 from .smacktalk import SmackConfig, SmackTalker
 from .status import HubStatus, clear_status, write_pid
 from .triggers import TriggerFrom, allow_trigger, sender_label
-from .xmpp_muc import MatchMucClient, load_xmpp_creds
 
 
 def _is_match_cid(cid: str | None) -> bool:
@@ -87,13 +86,9 @@ class LiveHub:
         self._match_all_cid: str = ""
         self._match_team_cid: str = ""
         self._match_token: str = ""
-        self._xmpp: MatchMucClient | None = None
-        self._xmpp_lock = asyncio.Lock()
         # Riot silently drops messages when chat is flooded; rate-limit commands.
         self._gate = CommandGate(per_user=config.cooldown_user, global_gap=config.cooldown_global)
         self._local_client: LocalRiotClient | None = None
-        self._xmpp_fail_until: float = 0.0
-        self._muc_token_blocked: bool = False
         # Commands play one at a time from this queue, so reading chat never
         # waits on an animation. Created in run() on the hub's event loop.
         self._jobs: asyncio.Queue | None = None
@@ -136,104 +131,6 @@ class LiveHub:
             for r in roster
             if r.get("team") == my_team and r.get("puuid")
         }
-
-    def _resolve_muc_token(self) -> str:
-        """Return the room's chat token, or "" if Riot refused to issue one.
-
-        TeamMatchToken is not a chat-room password: joining with it always
-        fails with a confusing MUC bad-request, so never fall back to it.
-        """
-        if self._api is None or not self._status.match_id:
-            return ""
-        kind = (
-            "allchatmuctoken"
-            if self.config.bot.target_chat != "team"
-            else "teamchatmuctoken"
-        )
-        try:
-            raw = self._api.remote_request(
-                "GET",
-                f"{self._api.glz}/core-game/v1/matches/{self._status.match_id}/{kind}",
-            )
-            if isinstance(raw, dict) and raw.get("Token"):
-                return str(raw["Token"])
-            reason = f"no Token in response: {str(raw)[:120]}"
-        except Exception as exc:
-            reason = str(exc)
-        print(
-            f"[hub] Riot refused the {kind} for this match ({reason[:200]}). "
-            "The bot can't join this chat room; not retrying with TeamMatchToken."
-        )
-        return ""
-
-    async def _ensure_xmpp(self, muc: str) -> MatchMucClient | None:
-        if not muc:
-            return None
-        if self._muc_token_blocked:
-            return None
-        now = asyncio.get_running_loop().time()
-        if now < self._xmpp_fail_until:
-            return None
-        async with self._xmpp_lock:
-            if self._xmpp and self._xmpp.joined_muc == muc:
-                return self._xmpp
-            if self._xmpp:
-                await self._xmpp.close()
-                self._xmpp = None
-            token = self._resolve_muc_token()
-            if not token:
-                self._muc_token_blocked = True
-                self._publish(
-                    chat_ready=False,
-                    hint=f"Riot won't issue a {self.config.bot.target_chat} chat token for this account",
-                    last_error="chat room token request refused by Riot (glz)",
-                )
-                return None
-            try:
-                print(f"[hub] XMPP join {muc}")
-                # Hint NA1/BR1/… from MUC host so PAS carries desired.affinity.
-                hint = None
-                if "@" in muc:
-                    host = muc.split("@", 1)[1]
-                    parts = host.split(".")
-                    if len(parts) >= 2 and parts[1]:
-                        hint = parts[1]
-                creds = load_xmpp_creds(read_lockfile(), chat_hint=hint)
-                self._xmpp = MatchMucClient(creds)
-                try:
-                    await self._xmpp.connect()
-                    await self._xmpp.authenticate()
-                    await self._xmpp.join_muc(muc, token)
-                except Exception:
-                    await self._xmpp.close()
-                    self._xmpp = None
-                    raise
-                print("[hub] XMPP match chat ready")
-                self._xmpp_fail_until = 0.0
-                self._muc_token_blocked = False
-                return self._xmpp
-            except Exception as exc:
-                print(f"[hub] XMPP join failed: {exc}")
-                self._xmpp_fail_until = now + 15.0
-                err = str(exc).lower()
-                if any(
-                    k in err
-                    for k in (
-                        "bad-request",
-                        "not-authorized",
-                        "forbidden",
-                        "muc join",
-                    )
-                ):
-                    self._muc_token_blocked = True
-                    self._publish(
-                        chat_ready=False,
-                        hint="riot chat token broken — all/team join rejected",
-                        last_error=str(exc)[:240],
-                    )
-                else:
-                    self._publish(last_error=f"xmpp: {exc}")
-                return None
 
     def _proxy_status(self) -> dict[str, Any] | None:
         path = self.config.log_dir / "proxy-status.json"
@@ -339,15 +236,7 @@ class LiveHub:
             msgs = (resp or {}).get("messages") or []
             return str(msgs[0].get("mid") or mid or "") if msgs else mid
 
-        if not muc:
-            raise RuntimeError("No all/team match chat target (launch via proxy)")
-
-        xmpp = await self._ensure_xmpp(muc)
-        if not xmpp:
-            raise RuntimeError("Match chat not joined (proxy + local + XMPP unavailable)")
-        await xmpp.send_groupchat(text, muc)
-        print(f"[hub][xmpp:{muc}] {text.split(chr(10))[0][:48]}")
-        return mid
+        raise RuntimeError("Riot's chat isn't going through the app; restart Riot from the app")
 
     def _probe_match_chat(self, client: LocalRiotClient) -> None:
         match_id = ""
@@ -363,12 +252,7 @@ class LiveHub:
             if match:
                 match_id = str(match.get("MatchID") or "")
                 if match_id and match_id != self._status.match_id:
-                    # New match → clear sticky join failures from previous game.
-                    self._muc_token_blocked = False
-                    self._xmpp_fail_until = 0.0
-                    if self._xmpp:
-                        # close lazily on next ensure
-                        pass
+                    pass
                 phase = str(match.get("State") or "IN_MATCH")
                 self._match_all_cid = str(match.get("AllMUCName") or "")
                 self._match_team_cid = str(match.get("TeamMUCName") or "")
@@ -379,8 +263,6 @@ class LiveHub:
                     cid = client.find_game_chat_cid(self.config.bot.target_chat)
                 if cid:
                     hint = f"listening on {self.config.bot.target_chat} chat"
-                elif self._muc_token_blocked:
-                    hint = "launch via proxy for all/team API chat"
                 elif want:
                     hint = f"joining {self.config.bot.target_chat} chat…"
                 else:
@@ -390,8 +272,6 @@ class LiveHub:
                 self._match_all_cid = ""
                 self._match_team_cid = ""
                 self._match_token = ""
-                self._muc_token_blocked = False
-                self._xmpp_fail_until = 0.0
                 if not cid:
                     hint = "not in a match"
         elif not cid:
@@ -405,7 +285,6 @@ class LiveHub:
         ):
             self._reply_cid = None
 
-        xmpp_ready = bool(self._xmpp and self._xmpp.joined_muc)
         pst = self._proxy_status()
         proxy_muc = ""
         if pst and pst.get("xmpp_connected"):
@@ -419,14 +298,9 @@ class LiveHub:
                 or ""
             )
         proxy_ready = bool(proxy_muc)
-        ready = proxy_ready or bool(self._reply_cid) or xmpp_ready
+        ready = proxy_ready or bool(self._reply_cid)
         if ready:
-            if proxy_ready:
-                via = "proxy"
-            elif self._reply_cid:
-                via = "client"
-            else:
-                via = "xmpp"
+            via = "proxy" if proxy_ready else "client"
             hint = f"{self.config.bot.target_chat} chat ready ({via})"
         elif self._target_muc():
             hint = hint or f"attaching {self.config.bot.target_chat} chat…"
@@ -444,20 +318,6 @@ class LiveHub:
         while not stop.is_set():
             try:
                 self._probe_match_chat(client)
-                # If local client still missing match chat, join over XMPP.
-                if (
-                    not self._reply_cid
-                    and self._target_muc()
-                    and not (self._xmpp and self._xmpp.joined_muc)
-                ):
-                    xmpp = await self._ensure_xmpp(self._target_muc())
-                    if xmpp:
-                        self._publish(
-                            chat_ready=True,
-                            chat_cid=self._target_muc(),
-                            hint=f"{self.config.bot.target_chat} chat ready (xmpp)",
-                            last_error="",
-                        )
             except Exception as exc:
                 self._publish(last_error=str(exc))
             try:
@@ -587,9 +447,6 @@ class LiveHub:
                 await probe_task
             with contextlib.suppress(asyncio.CancelledError):
                 await proxy_poll_task
-            if self._xmpp:
-                await self._xmpp.close()
-                self._xmpp = None
             if self.logger:
                 self.logger.close()
                 print(f"[hub] wrote {self.logger.count} messages")

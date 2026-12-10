@@ -23,6 +23,12 @@ type RuntimeStatus = {
   riotLockfile: boolean;
   /** false = Riot is running but wasn't started through our proxy (chat can't work). */
   proxyActive?: boolean;
+  /** Riot's chat is connected through the proxy. */
+  proxyChat?: boolean;
+  /** This PC can't resolve the proxy's chat hostname (router / DNS filter). */
+  chatBlocked?: boolean;
+  /** Why Riot's chat didn't get through the proxy. */
+  chatError?: string;
   valorantRunning?: boolean;
   gameName: string;
   gameTag: string;
@@ -136,12 +142,19 @@ function status(): { tone: "off" | "warn" | "on"; title: string; sub: string } {
       ? { tone: "off", title: "valorant was opened outside the app", sub: "restart it here so chat works" }
       : { tone: "off", title: "riot client was opened outside the app", sub: "restart it here so chat works" };
   }
+  if (runtime.chatBlocked) {
+    return { tone: "off", title: "your network blocks the app's chat address", sub: "fix adds one line to your hosts file (asks for admin)" };
+  }
+  if (chatFailed()) return { tone: "off", title: "riot chat didn't connect through the app", sub: `${runtime.chatError} · restart riot` };
   if (!runtime.attached) {
     if (busy) return { tone: "warn", title: "starting…", sub: "" };
     if (startFailures >= 3) return { tone: "off", title: "bot keeps crashing", sub: startError };
     return { tone: "off", title: "bot stopped", sub: startError || who() };
   }
   const sub = [who(), phaseName(runtime.valorantPhase)].filter(Boolean).join(" · ");
+  if (runtime.proxyActive && !runtime.proxyChat) {
+    return { tone: "warn", title: "waiting for riot chat…", sub: "log in to riot · if this stays, restart riot from here" };
+  }
   if (runtime.lastError) return { tone: "warn", title: runtime.lastError.slice(0, 60), sub };
   if (!runtime.chatReady) return { tone: "warn", title: "waiting for a match", sub };
   if (runtime.dryRun) return { tone: "warn", title: "ready · test mode (not sending)", sub };
@@ -162,12 +175,20 @@ function openedOutside() {
   return runtime.riotLockfile && runtime.proxyActive === false;
 }
 
+/** The proxy saw Riot's chat try to connect and fail. */
+function chatFailed() {
+  return runtime.riotLockfile && !!runtime.proxyActive && !runtime.proxyChat && !!runtime.chatError;
+}
+
 function who() {
   return runtime.gameName ? `${runtime.gameName}${runtime.gameTag ? "#" + runtime.gameTag : ""}` : "";
 }
 
 function primaryButton() {
-  if (openedOutside() || (launching && runtime.riotLockfile)) {
+  if (runtime.chatBlocked && !launching) {
+    return `<button class="btn" data-action="fix-dns" ${busy ? "disabled" : ""}>${busy ? "…" : "fix"}</button>`;
+  }
+  if (openedOutside() || chatFailed() || (launching && runtime.riotLockfile)) {
     if (launching) return `<button class="btn" disabled>…</button>`;
     if (!runtime.valorantRunning) return `<button class="btn" data-action="launch">restart riot client</button>`;
     return confirmRestart
@@ -415,6 +436,7 @@ async function onAction(action: string) {
     confirmRestart = false;
     return launch();
   }
+  if (action === "fix-dns") return fixChatDns();
   if (action === "confirm-restart") {
     // Restarting closes the user's game: make them click twice.
     confirmRestart = true;
@@ -483,6 +505,22 @@ function persist(rerender = false): Promise<void> {
     if (rerender) render();
   });
   return saving;
+}
+
+async function fixChatDns() {
+  busy = true;
+  render();
+  try {
+    const ok = await invoke<boolean>("fix_chat_dns");
+    if (ok) setFlash("fixed · now restart riot from here");
+    else setFlash("still blocked · see troubleshooting in the readme", true);
+  } catch (err) {
+    setFlash(errText(err), true);
+  } finally {
+    busy = false;
+    await poll();
+    render();
+  }
 }
 
 async function launch() {

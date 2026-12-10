@@ -23,8 +23,10 @@ import datetime
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
+import sys
 import time
 import tempfile
 import uuid
@@ -42,6 +44,19 @@ import urllib3
 CLIENT_CONFIG_UPSTREAM = "https://clientconfig.rpg.riotgames.com"
 LOCAL_TLS_DOMAIN = "deceive-localhost.molenzwiebel.xyz"
 LOCAL_TLS_PFX_URL = "https://mln.cx/deceive/localhost.pfx"
+
+
+def local_domain_resolves() -> bool:
+    """Riot reaches the proxy through LOCAL_TLS_DOMAIN, which must resolve to this PC.
+
+    Some routers and DNS filters drop answers that point at 127.0.0.1; a hosts-file
+    entry fixes that.
+    """
+    try:
+        infos = socket.getaddrinfo(LOCAL_TLS_DOMAIN, None, socket.AF_INET)
+    except OSError:
+        return False
+    return any(i[4][0].startswith("127.") for i in infos)
 RIOT_CLIENT_PATHS = [
     Path(r"C:\Riot Games\Riot Client\RiotClientServices.exe"),
     Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
@@ -133,6 +148,9 @@ class ProxyState:
     affinities: dict[str, str] = field(default_factory=dict)
     affinity_domains: dict[str, str] = field(default_factory=dict)
     xmpp_connected: bool = False
+    config_served_at: float = 0.0  # last time Riot fetched its config through us
+    dns_ok: bool = True
+    chat_error: str = ""  # why Riot's chat couldn't get through, if it didn't
     all_muc: str = ""
     team_muc: str = ""
     party_muc: str = ""
@@ -179,6 +197,9 @@ class RiotXmppProxy:
                 if self.state.config_port
                 else "",
                 "xmpp_connected": self.state.xmpp_connected,
+                "config_served_at": self.state.config_served_at,
+                "dns_ok": self.state.dns_ok,
+                "chat_error": self.state.chat_error,
                 "all_muc": self.state.all_muc,
                 "team_muc": self.state.team_muc,
                 "party_muc": self.state.party_muc,
@@ -269,6 +290,10 @@ class RiotXmppProxy:
         await site.start()
         self.state.config_port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
 
+        self.state.dns_ok = await asyncio.to_thread(local_domain_resolves)
+        if not self.state.dns_ok:
+            self._log(f"{LOCAL_TLS_DOMAIN} doesn't resolve to this PC; Riot chat can't reach the proxy")
+        self._notify()
         self._log(
             f"Proxy ready: config=http://127.0.0.1:{self.state.config_port}  "
             f"xmpp=127.0.0.1:{self.state.xmpp_port}"
@@ -322,6 +347,9 @@ class RiotXmppProxy:
                             "chat.host" in data or "chat.affinities" in data
                         ):
                             data = self._rewrite_client_config(data)
+                            self.state.config_served_at = time.time()
+                            self.state.dns_ok = await asyncio.to_thread(local_domain_resolves)
+                            self._notify()
                             raw = json.dumps(data).encode("utf-8")
                     except Exception as exc:
                         self._log(f"config rewrite skipped: {exc}")
@@ -408,6 +436,8 @@ class RiotXmppProxy:
             await client_writer.start_tls(self._server_ssl)
         except Exception as exc:
             self._log(f"Local TLS handshake failed: {exc!r}")
+            self.state.chat_error = "local TLS handshake failed"
+            self._notify()
             client_writer.close()
             return
 
@@ -430,11 +460,14 @@ class RiotXmppProxy:
             )
         except Exception as exc:
             self._log(f"Upstream XMPP connect failed: {exc}")
+            self.state.chat_error = f"couldn't reach Riot chat ({host})"
+            self._notify()
             client_writer.close()
             return
 
         self._upstream_writer = up_writer
         self.state.xmpp_connected = True
+        self.state.chat_error = ""
         self._notify()
 
         up_writer.write(first)
@@ -575,6 +608,44 @@ class RiotXmppProxy:
         self._log(f"Injected [{mid}] → {muc_jid.split('@')[0]}: {body}")
         self._notify()
         return mid
+
+
+def _process_alive(pid: int, image_hint: str = "") -> bool:
+    quiet = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    out = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+        capture_output=True, text=True, creationflags=quiet, check=False,
+    ).stdout
+    return f'"{pid}"' in out and image_hint.lower() in out.lower()
+
+
+def riot_client_running() -> bool:
+    quiet = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    out = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq RiotClientServices.exe", "/NH"],
+        capture_output=True, text=True, creationflags=quiet, check=False,
+    ).stdout
+    return "RiotClientServices" in out
+
+
+def replace_previous_proxy(pid_file: Path) -> None:
+    """Stop the proxy from an earlier launch; one left running would keep
+    rewriting proxy-status.json with its own, no longer used, ports."""
+    try:
+        old = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        old = 0
+    me = os.getpid()
+    if old and old != me:
+        exe = Path(sys.executable).name  # same program as us: banner-bot*.exe or python
+        if _process_alive(old, exe.split("-")[0].split(".")[0]):
+            subprocess.run(
+                ["taskkill", "/PID", str(old), "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(str(me))
 
 
 def launch_valorant_with_proxy(config_port: int) -> subprocess.Popen[bytes]:
