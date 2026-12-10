@@ -64,7 +64,15 @@ _ATTR_RE = re.compile(r"""(\w+)\s*=\s*['"]([^'"]*)['"]""")
 
 
 def find_riot_client_exe() -> Path | None:
-    for p in RIOT_CLIENT_PATHS:
+    # Riot records its real install path here, so installs on other drives work.
+    installs = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Riot Games" / "RiotClientInstalls.json"
+    candidates = list(RIOT_CLIENT_PATHS)
+    try:
+        data = json.loads(installs.read_text(encoding="utf-8"))
+        candidates[:0] = [Path(data[k]) for k in ("rc_live", "rc_default") if data.get(k)]
+    except (OSError, ValueError):
+        pass
+    for p in candidates:
         if p.is_file():
             return p
     return None
@@ -573,7 +581,7 @@ def launch_valorant_with_proxy(config_port: int) -> subprocess.Popen[bytes]:
     exe = find_riot_client_exe()
     if exe is None:
         raise FileNotFoundError(
-            "RiotClientServices.exe not found in C:\\Riot Games\\Riot Client\\"
+            "RiotClientServices.exe not found (checked RiotClientInstalls.json and C:\\Riot Games\\Riot Client\\)"
         )
     # Close any running Valorant / Riot Client (e.g. opened on Windows start-up)
     # so it restarts with our --client-config-url and the game's chat goes

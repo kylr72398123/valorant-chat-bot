@@ -529,7 +529,12 @@ class LiveHub:
             self.logger = ChatLogger(log_dir)
             print(f"[hub] logging → {self.logger.txt_path}")
 
-        self._probe_match_chat(client)
+        # Riot answers 503 until its chat connects (login/loading); _status_loop retries.
+        try:
+            self._probe_match_chat(client)
+        except Exception as exc:
+            print(f"[hub] chat not ready yet, will retry: {exc}")
+            self._publish(last_error=str(exc), hint="waiting for Riot chat…")
         print(
             f"[hub] live dry_run={self.config.bot.dry_run} "
             f"chat_ready={self._status.chat_ready} cid={self._status.chat_cid or '-'}"
