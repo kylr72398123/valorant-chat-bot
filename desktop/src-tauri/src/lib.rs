@@ -342,6 +342,30 @@ async fn list_commands(app: tauri::AppHandle) -> Result<Value, AppError> {
 }
 
 #[tauri::command]
+async fn match_loadouts(app: tauri::AppHandle) -> Result<Value, AppError> {
+    let root = project_root(&app)?;
+    let (bin, mut args) = resolve_python(&root)?;
+    if let Some(last) = args.last_mut() {
+        *last = "loadouts".into();
+    }
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args).current_dir(&root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| AppError::Message(format!("loadouts: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("").to_string();
+        return Err(AppError::Message(if err.is_empty() { "couldn't read loadouts".into() } else { err }));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| AppError::Message(format!("loadouts: {e}")))
+}
+
+#[tauri::command]
 async fn set_rank(app: tauri::AppHandle, tier: u32, leaderboard: u32) -> Result<Value, AppError> {
     if tier > 27 {
         return Err(AppError::Message("unknown rank".into()));
@@ -892,7 +916,8 @@ pub fn run() {
             launch_valorant,
             list_commands,
             trigger_command,
-            set_rank
+            set_rank,
+            match_loadouts
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

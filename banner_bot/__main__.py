@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 from .animator import join_frame
@@ -78,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("ideas", help="What else the local/remote APIs can power")
     sub.add_parser("commands", help="List chat commands as JSON (used by the desktop app)")
+    sub.add_parser("loadouts", help="Equipped skins of players in your match as JSON")
     rk = sub.add_parser("rank-set", help="Change the rank friends see on your profile")
     rk.add_argument("--tier", type=int, required=True)
     rk.add_argument("--leaderboard", type=int, default=None)
@@ -149,16 +151,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "commands":
-        import json
-
         from .effects import catalog
 
         print(json.dumps(catalog()))
         return 0
 
     if args.cmd == "rank-set":
-        import sys
-
         from .riot_client import LocalRiotClient, read_lockfile
 
         if not 0 <= args.tier <= 27:
@@ -256,6 +254,18 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         except KeyboardInterrupt:
             print("\n[log] stopped")
+        return 0
+
+    if args.cmd == "loadouts":
+        from .remote_api import ValorantAPI
+
+        try:
+            api = ValorantAPI()
+            api.bootstrap()
+            print(json.dumps(api.match_loadouts()))
+        except Exception as exc:
+            print(str(exc) or "couldn't read loadouts", file=sys.stderr)
+            return 1
         return 0
 
     # Commands that need the remote API (still no Valorant launch from us)

@@ -4,6 +4,17 @@ Posts pixel-art animations and player stats into Valorant match chat when someon
 
 Windows only.
 
+## What's new in this fork
+
+Made by [kylr72398123](https://github.com/kylr72398123) on top of the original by [dsk.wtf](https://dsk.wtf/).
+
+- Made a full new UI with tabs, animated command previews and a run in chat button
+- It auto connects and restarts the Riot Client for you
+- Added a rank changer that only your friends can see (based on [ValoDaiv](https://github.com/McDaived/ValoDaiv) by McDaived)
+- Added a loadout reader so you can see everyone's skins, ranks and stats in your match (based on [Valorant-Companion](https://github.com/RXJpaw/Valorant-Companion) by RXJpaw)
+- Stats commands without a HenrikDev key show a pop-up instead of posting in chat
+- Added a safety so you can't spam Riot's API
+
 ## How it works
 
 - The desktop app starts the Riot Client through a local XMPP proxy. Valorant's chat connection goes through that proxy, which lets the bot post into match chat (all, team or party).

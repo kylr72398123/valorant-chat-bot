@@ -150,7 +150,7 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 12px;
+  padding: 0 9px;
   font-family: var(--sans);
   font-size: 12px;
   color: var(--muted);
@@ -821,7 +821,7 @@ input.field--num {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 190px;
+  max-width: 150px;
 }
 
 .tstatus__sub {
@@ -853,4 +853,223 @@ input.field--num {
 
 .tstatus[data-tone="off"] .dot {
   background: var(--danger);
+}
+
+.lhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.lempty {
+  margin: 40px 0;
+  text-align: center;
+}
+
+.lteams {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.lteam {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lteam__title {
+  margin: 0 0 2px;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.lteam--ally .lteam__title {
+  color: #5fd3c8;
+}
+
+.lteam--enemy .lteam__title {
+  color: var(--accent);
+}
+
+.lrow {
+  appearance: none;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: 34px 1fr 96px;
+  align-items: center;
+  gap: 8px;
+  height: 62px;
+  padding: 0 8px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--wash-1);
+}
+
+.lteam--ally .lrow {
+  border-left: 2px solid #5fd3c8;
+}
+
+.lteam--enemy .lrow {
+  border-left: 2px solid var(--accent);
+}
+
+.lrow.is-me {
+  background: color-mix(in srgb, #5fd3c8 10%, var(--wash-1));
+}
+
+.lrow__agent img {
+  width: 34px;
+  height: 34px;
+  border-radius: 4px;
+  display: block;
+}
+
+.lrow__who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lrow__name,
+.lrow__stats {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lrow__name {
+  color: var(--text);
+}
+
+.lrow__name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lrow__stats {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.lrow__stats b {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.rankicon--tiny {
+  width: 16px;
+  height: 16px;
+}
+
+.lrow__img {
+  height: 44px;
+  display: grid;
+  place-items: center;
+}
+
+.lrow__img img {
+  max-width: 96px;
+  max-height: 40px;
+  object-fit: contain;
+}
+
+.lrow:hover {
+  border-color: var(--focus);
+}
+
+.lrow.is-open {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.lall {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: -6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+  background: var(--bg-2);
+}
+
+.lall__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 4px;
+  background: var(--input-bg);
+}
+
+.lall__item.is-pick {
+  outline: 1px solid var(--accent);
+}
+
+.lall__img {
+  height: 30px;
+  display: grid;
+  place-items: center;
+}
+
+.lall__img img {
+  max-width: 100%;
+  max-height: 28px;
+  object-fit: contain;
+}
+
+.lall__name {
+  max-width: 100%;
+  font-size: 9px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modal--risk {
+  z-index: 10;
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.modal--risk .modal__card {
+  width: 440px;
+  gap: 12px;
+  padding: 18px;
+  font-family: var(--sans);
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+}
+
+.modal--risk #risk-body p {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+
+.modal--risk .modal__actions {
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.modal--risk #risk-body p.risk-terms {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  font-weight: 600;
+  color: #fff;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
 }

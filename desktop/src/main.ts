@@ -37,7 +37,7 @@ type RuntimeStatus = {
 };
 
 type ChatCommand = { name: string; group: string; help: string; aliases?: string[]; delay?: number; frames?: string[][] };
-type View = "home" | "settings" | "rank" | "about";
+type View = "home" | "settings" | "rank" | "skins" | "about";
 
 const GROUPS: [string, string][] = [
   ["banner", "banner"],
@@ -130,10 +130,25 @@ let galleryTick: number | undefined;
 let galleryEls: { pre: HTMLElement; frames: string[][]; i: number }[] = [];
 let sending = false;
 let keyModal = "";
+let riskOk = false;
 let seenKeyAt: number | null = null;
 let rankTier = 27;
 let rankBoard = 1;
 let rankBusy = false;
+
+type LoadoutPlayer = { name: string; me: boolean; ally: boolean; agent: string; level?: number | null; stats?: { tier: number; rr: number; peak: number; wins: number; games: number } | null; weapons: Record<string, { skin: string; chroma?: string }> };
+type SkinInfo = { name: string; img: string };
+let loadouts: { phase: string; players: LoadoutPlayer[] } | null = null;
+let loadoutsBusy = false;
+let openPlayer = -1;
+let loadoutsAt = 0;
+let loadoutsErr = "";
+const weaponPick = "9c82e19d-4575-0200-1a81-3eacf00cf872";
+let weaponList: { id: string; name: string }[] = [];
+const skinById = new Map<string, SkinInfo>();
+const chromaById = new Map<string, SkinInfo>();
+const agentById = new Map<string, SkinInfo>();
+let assetsLoaded: Promise<void> | null = null;
 
 const RANK_FAMILIES: [string, string, number[]][] = [
   ["unranked", "#8a8a8a", [0]],
@@ -326,6 +341,8 @@ const CREDITS: [string, string, string][] = [
   ["ui by", "kylr72398123", "https://github.com/kylr72398123"],
   ["jett art", "kuro_momo3 on X", "https://x.com/kuro_momo3"],
   ["chat proxy", "Deceive by molenzwiebel", "https://github.com/molenzwiebel/Deceive"],
+  ["rank changer", "ValoDaiv by McDaived", "https://github.com/McDaived/ValoDaiv"],
+  ["loadouts", "Valorant-Companion by RXJpaw", "https://github.com/RXJpaw/Valorant-Companion"],
   ["stats", "HenrikDev API", "https://github.com/Henrik-3/unofficial-valorant-api"],
 ];
 
@@ -357,6 +374,114 @@ function rankView() {
     </div>`;
 }
 
+function loadAssets() {
+  assetsLoaded ??= (async () => {
+    const [w, a] = await Promise.all([
+      fetch("https://valorant-api.com/v1/weapons").then((r) => r.json()),
+      fetch("https://valorant-api.com/v1/agents?isPlayableCharacter=true").then((r) => r.json()),
+    ]);
+    const order = ["Vandal", "Phantom", "Operator", "Sheriff", "Spectre", "Ghost", "Classic", "Melee"];
+    weaponList = (w.data ?? [])
+      .map((x: { uuid: string; displayName: string }) => ({ id: x.uuid.toLowerCase(), name: x.displayName }))
+      .sort((x: { name: string }, y: { name: string }) => {
+        const ix = order.indexOf(x.name), iy = order.indexOf(y.name);
+        return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy) || x.name.localeCompare(y.name);
+      });
+    for (const weapon of w.data ?? []) {
+      for (const skin of weapon.skins ?? []) {
+        const first = skin.chromas?.[0];
+        skinById.set(skin.uuid.toLowerCase(), { name: skin.displayName, img: skin.displayIcon || first?.fullRender || first?.displayIcon || "" });
+        for (const c of skin.chromas ?? []) {
+          chromaById.set(c.uuid.toLowerCase(), { name: skin.displayName, img: c.fullRender || c.displayIcon || skin.displayIcon || "" });
+        }
+      }
+    }
+    for (const ag of a.data ?? []) agentById.set(ag.uuid.toLowerCase(), { name: ag.displayName, img: ag.displayIcon || "" });
+  })().catch((err) => {
+    assetsLoaded = null;
+    throw err;
+  });
+  return assetsLoaded;
+}
+
+async function loadLoadouts() {
+  if (loadoutsBusy) return;
+  const wait = Math.ceil((loadoutsAt + 15000 - Date.now()) / 1000);
+  if (wait > 0) {
+    setFlash(`wait ${wait}s before refreshing again`);
+    return;
+  }
+  loadoutsAt = Date.now();
+  loadoutsBusy = true;
+  loadoutsErr = "";
+  render();
+  try {
+    const [data] = await Promise.all([call<typeof loadouts>("match_loadouts", undefined, 30000), loadAssets()]);
+    loadouts = data;
+    openPlayer = -1;
+  } catch (err) {
+    loadoutsErr = errText(err);
+  }
+  loadoutsBusy = false;
+  render();
+}
+
+function skinOf(p: LoadoutPlayer, weaponId: string) {
+  const pick = p.weapons[weaponId];
+  return pick ? (pick.chroma && chromaById.get(pick.chroma.toLowerCase())) || skinById.get(pick.skin.toLowerCase()) : undefined;
+}
+
+function loadoutRow(p: LoadoutPlayer) {
+  const idx = loadouts?.players.indexOf(p) ?? -1;
+  const agent = agentById.get(p.agent.toLowerCase());
+  const skin = skinOf(p, weaponPick);
+  const label = p.name || agent?.name || "hidden";
+  const open = idx === openPlayer;
+  const st = p.stats;
+  const tierColor = st ? RANK_FAMILIES.find(([, , t]) => t.includes(st.tier))?.[1] : undefined;
+  const bits = st
+    ? [
+        st.tier ? `<b style="color:${tierColor}">${esc(rankName(st.tier))}</b> ${st.rr}rr` : `<b>unranked</b>`,
+        st.peak > st.tier ? `peak ${esc(rankName(st.peak))}` : "",
+        st.games ? `${st.wins}W/${st.games} ${Math.round((st.wins / st.games) * 100)}%` : "",
+        p.level ? `lvl ${p.level}` : "",
+      ].filter(Boolean)
+    : [p.level ? `lvl ${p.level}` : "", "rank unavailable"].filter(Boolean);
+  const all = open
+    ? `<div class="lall">${weaponList
+        .map((w) => {
+          const sk = skinOf(p, w.id);
+          return `<div class="lall__item ${w.id === weaponPick ? "is-pick" : ""}"><span class="lall__img">${sk?.img ? `<img src="${sk.img}" alt="" loading="lazy" />` : ""}</span><span class="lall__name">${esc(sk?.name ?? `Standard ${w.name}`)}</span></div>`;
+        })
+        .join("")}</div>`
+    : "";
+  return `<button class="lrow ${p.me ? "is-me" : ""} ${open ? "is-open" : ""}" data-expand="${idx}" aria-expanded="${open}">
+      <span class="lrow__agent">${agent?.img ? `<img src="${agent.img}" alt="" loading="lazy" />` : ""}</span>
+      <span class="lrow__who"><span class="lrow__name">${st?.tier ? `${rankIcon(st.tier, "small").replace("rankicon--small", "rankicon--tiny")} ` : ""}${esc(label)}${p.me ? ` <span class="muted">(you)</span>` : ""}</span><span class="lrow__stats">${bits[0] ?? ""}</span>${bits.length > 1 ? `<span class="lrow__stats">${bits.slice(1).join(" · ")}</span>` : ""}</span>
+      <span class="lrow__img">${skin?.img ? `<img src="${skin.img}" alt="" loading="lazy" />` : ""}</span>
+    </button>${all}`;
+}
+
+function skinsView() {
+  const top = `<div class="lhead">
+      <span class="muted">${loadouts?.phase && loadouts.phase !== "none" ? `${esc(loadouts.phase)} · click a player to see all their skins` : "click a player to see all their skins"}</span>
+      <button class="btn" data-action="refresh-loadouts" ${loadoutsBusy ? "disabled" : ""}>${loadoutsBusy ? "loading…" : "refresh"}</button>
+    </div>`;
+  let body: string;
+  if (loadoutsErr) body = `<p class="muted lempty">couldn't read loadouts: ${esc(loadoutsErr)}</p>`;
+  else if (!loadouts) body = `<p class="muted lempty">${loadoutsBusy ? "reading your match…" : "press refresh during agent select or a match"}</p>`;
+  else if (!loadouts.players.length) body = `<p class="muted lempty">not in a match right now. Open this during agent select or a match.</p>`;
+  else {
+    const allies = loadouts.players.filter((p) => p.ally).map(loadoutRow).join("");
+    const enemies = loadouts.players.filter((p) => !p.ally).map(loadoutRow).join("");
+    body = `<div class="lteams">
+        <section class="lteam lteam--ally"><p class="lteam__title">your team</p>${allies}</section>
+        ${enemies ? `<section class="lteam lteam--enemy"><p class="lteam__title">enemies</p>${enemies}</section>` : ""}
+      </div>`;
+  }
+  return `${top}<div class="scroll">${body}</div>`;
+}
+
 function aboutView() {
   const rows = CREDITS.map(([label, name, url]) =>
     row(label, `<button class="link link--url" data-url="${url}" title="${url}">${esc(name)} ↗</button>`),
@@ -367,6 +492,7 @@ function aboutView() {
 const TABS: [View, string][] = [
   ["home", "chat"],
   ["rank", "rank changer"],
+  ["skins", "loadouts"],
   ["settings", "settings"],
   ["about", "about"],
 ];
@@ -385,6 +511,7 @@ function paintTabs() {
     el.addEventListener("click", () => {
       view = el.dataset.view as View;
       render();
+      if (view === "skins" && !loadouts && !loadoutsBusy) void loadLoadouts();
     }),
   );
 }
@@ -409,6 +536,7 @@ let lastHtml = "";
 function body() {
   if (view === "about") return aboutView();
   if (view === "rank") return rankView();
+  if (view === "skins") return skinsView();
   return view === "settings" ? settingsView() : homeView();
 }
 
@@ -466,9 +594,26 @@ function paintModal() {
   const rootEl = appEl.querySelector<HTMLElement>(".modal-root");
   if (!rootEl) return;
   if (settings.henrikConfigured) keyModal = "";
-  if (paintedModal === keyModal) return;
-  paintedModal = keyModal;
-  rootEl.innerHTML = keyModal
+  const want = riskOk ? keyModal : "\u0000risk";
+  if (paintedModal === want) return;
+  paintedModal = want;
+  rootEl.innerHTML = !riskOk
+    ? `<div class="modal modal--risk" role="alertdialog" aria-modal="true" aria-labelledby="risk-title" aria-describedby="risk-body">
+        <div class="modal__card">
+          <p class="modal__title" id="risk-title">Heads up</p>
+          <div id="risk-body">
+            <p>This is a third-party tool that uses Riot's local and online APIs to interact with Valorant. It sends chat messages, reads match info and changes what friends see on your profile.</p>
+            <p>We don't know of any confirmed bans from tools like this, and Riot has confirmed that Deceive, which this tool's chat connection is based on, won't get you banned. That still isn't a guarantee for this tool: sending automated chat messages and changing your profile go beyond what Riot has approved.</p>
+            <p>This tool isn't affiliated with or endorsed by Riot Games.</p>
+            <p class="risk-terms">By clicking agree, you accept these terms and use it at your own risk. Any ban, suspension or other penalty on your account is your responsibility. The developers aren't liable for it.</p>
+          </div>
+          <div class="modal__actions">
+            <button class="btn" data-action="risk-cancel">close</button>
+            <button class="btn btn--send" data-action="risk-agree">agree</button>
+          </div>
+        </div>
+      </div>`
+    : keyModal
     ? `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="key-title">
         <div class="modal__card">
           <p class="modal__title" id="key-title">${esc(keyModal)} needs a HenrikDev key</p>
@@ -482,7 +627,7 @@ function paintModal() {
       </div>`
     : "";
   bind(rootEl);
-  rootEl.querySelector<HTMLInputElement>("[data-key]")?.focus();
+  (rootEl.querySelector<HTMLElement>("[data-key]") ?? rootEl.querySelector<HTMLElement>('[data-action="risk-agree"]'))?.focus();
 }
 
 function openKeyModal(cmd: string) {
@@ -668,6 +813,13 @@ function bind(root: HTMLElement) {
     e.preventDefault();
     void sendSelected();
   });
+  root.querySelectorAll<HTMLButtonElement>("[data-expand]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const i = Number(el.dataset.expand);
+      openPlayer = openPlayer === i ? -1 : i;
+      render();
+    }),
+  );
   root.querySelectorAll<HTMLButtonElement>("[data-tier]").forEach((el) =>
     el.addEventListener("click", () => {
       rankTier = Number(el.dataset.tier);
@@ -720,6 +872,7 @@ async function onAction(action: string) {
   if (action === "close") return win.close();
   if (action === "launch") {
     confirmRestart = false;
+    autoTries = AUTO_MAX;
     return launch();
   }
   if (action === "confirm-restart") {
@@ -742,6 +895,13 @@ async function onAction(action: string) {
   }
   if (action === "reload-commands") return loadCommands();
   if (action === "apply-rank") return applyRank();
+  if (action === "refresh-loadouts") return loadLoadouts();
+  if (action === "risk-cancel") return win.close();
+  if (action === "risk-agree") {
+    riskOk = true;
+    paintModal();
+    return poll();
+  }
   if (action === "close-modal") {
     keyModal = "";
     return paintModal();
@@ -797,22 +957,50 @@ function persist(rerender = false): Promise<void> {
   return saving;
 }
 
-async function launch() {
+let autoTries = 0;
+let retryTimer: number | undefined;
+const AUTO_MAX = 3;
+
+function retryLaunch(reason: string) {
+  launching = false;
+  if (autoTries >= AUTO_MAX) {
+    setFlash(`couldn't restart riot after ${AUTO_MAX} tries: ${reason}`, true);
+    render();
+    return;
+  }
+  setFlash(`${reason}, retrying in 5s`, true);
+  render();
+  clearTimeout(retryTimer);
+  retryTimer = window.setTimeout(() => void autoLaunch(), 5000);
+}
+
+async function autoLaunch() {
+  if (launching || busy || !riskOk || runtime.valorantRunning) return;
+  if (runtime.riotLockfile && runtime.proxyActive !== false) return;
+  autoTries += 1;
+  await launch(true);
+}
+
+async function launch(auto = false) {
+  clearTimeout(retryTimer);
   launching = true;
   launchStartedAt = Date.now();
   userStopped = false;
   render();
+  const startedAt = launchStartedAt;
   try {
     await call("launch_valorant", undefined, 20000);
     // Give up on the "launching" state if Riot never shows up.
     window.setTimeout(() => {
-      if (launching && !(runtime.riotLockfile && runtime.proxyActive !== false)) {
+      if (launching && launchStartedAt === startedAt && !(runtime.riotLockfile && runtime.proxyActive !== false)) {
+        if (auto) return retryLaunch("riot didn't come back linked");
         launching = false;
         setFlash("valorant didn't start (see logs/proxy.err.log)", true);
         render();
       }
-    }, 90000);
+    }, auto ? 25000 : 90000);
   } catch (err) {
+    if (auto) return retryLaunch(errText(err));
     launching = false;
     setFlash(errText(err), true);
     render();
@@ -885,6 +1073,17 @@ async function poll() {
     userStopped = false;
     startFailures = 0;
   }
+  if (
+    riskOk &&
+    autoTries === 0 &&
+    !launching &&
+    !busy &&
+    !userStopped &&
+    !runtime.valorantRunning &&
+    (openedOutside() || !runtime.riotLockfile)
+  ) {
+    void autoLaunch();
+  }
   // Seamless: attach whenever Riot is running, unless the user stopped it
   // or the bot crashed three times in a row.
   if (
@@ -894,6 +1093,7 @@ async function poll() {
     !runtime.attached &&
     !busy &&
     !userStopped &&
+    riskOk &&
     startFailures < 3
   ) {
     void start();

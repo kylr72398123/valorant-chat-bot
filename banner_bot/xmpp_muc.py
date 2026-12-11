@@ -82,7 +82,7 @@ def _chat_pas_token(local: LocalRiotClient, access: str, hint: str | None = None
         except Exception:
             continue
 
-    http = urllib3.PoolManager(cert_reqs="CERT_NONE", assert_hostname=False)
+    http = urllib3.PoolManager()
     resp = http.request(
         "GET",
         "https://riot-geo.pas.si.riotgames.com/pas/v1/service/chat",
