@@ -316,7 +316,7 @@ fn save_settings_to_toml(path: &Path, s: &DeskSettings) -> Result<(), AppError> 
 
 /// Chat commands, straight from the Python package (`py -m banner_bot commands`).
 #[tauri::command]
-fn list_commands(app: tauri::AppHandle) -> Result<Value, AppError> {
+async fn list_commands(app: tauri::AppHandle) -> Result<Value, AppError> {
     let root = project_root(&app)?;
     let (bin, mut args) = resolve_python(&root)?;
     if let Some(last) = args.last_mut() {
@@ -339,6 +339,74 @@ fn list_commands(app: tauri::AppHandle) -> Result<Value, AppError> {
     }
     serde_json::from_slice(&out.stdout)
         .map_err(|e| AppError::Message(format!("list commands: {e}")))
+}
+
+#[tauri::command]
+async fn set_rank(app: tauri::AppHandle, tier: u32, leaderboard: u32) -> Result<Value, AppError> {
+    if tier > 27 {
+        return Err(AppError::Message("unknown rank".into()));
+    }
+    let root = project_root(&app)?;
+    let (bin, mut args) = resolve_python(&root)?;
+    if let Some(last) = args.last_mut() {
+        *last = "rank-set".into();
+    }
+    args.extend(["--tier".into(), tier.to_string(), "--leaderboard".into(), leaderboard.to_string()]);
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args).current_dir(&root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| AppError::Message(format!("rank: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("").to_string();
+        return Err(AppError::Message(if err.is_empty() { "rank change failed".into() } else { err }));
+    }
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+async fn trigger_command(app: tauri::AppHandle, text: String, channel: String) -> Result<Value, AppError> {
+    use std::io::{Read, Write};
+    let root = project_root(&app)?;
+    let fail = |m: &str| AppError::Message(m.to_string());
+    let raw = fs::read_to_string(root.join("logs").join("proxy-status.json"))
+        .map_err(|_| fail("bot isn't running, launch first"))?;
+    let v: Value = serde_json::from_str(&raw).map_err(|_| fail("bot status unreadable"))?;
+    let port = v
+        .get("config_port")
+        .and_then(|p| p.as_u64())
+        .filter(|p| *p > 0 && *p < 65536)
+        .ok_or_else(|| fail("bot isn't running, launch first"))?;
+    let body = json!({ "text": text, "channel": channel }).to_string();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))
+        .map_err(|_| fail("chat proxy isn't running, launch first"))?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    write!(
+        stream,
+        "POST /_bot/trigger HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    )
+    .map_err(|e| AppError::Message(format!("send: {e}")))?;
+    let mut resp = String::new();
+    stream
+        .read_to_string(&mut resp)
+        .map_err(|e| AppError::Message(format!("send: {e}")))?;
+    let json_body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+    let out: Value = serde_json::from_str(json_body).unwrap_or(Value::Null);
+    if out.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+        Ok(out)
+    } else {
+        Err(AppError::Message(
+            out.get("error").and_then(|e| e.as_str()).unwrap_or("send failed").to_string(),
+        ))
+    }
 }
 
 #[tauri::command]
@@ -383,6 +451,7 @@ pub struct RuntimeStatus {
     pub last_event: String,
     pub hint: String,
     pub label: String,
+    pub key_needed_at: f64,
 }
 
 fn now_secs() -> f64 {
@@ -531,6 +600,7 @@ fn build_runtime_status(root: &Path) -> RuntimeStatus {
         status.last_error = json_str(v, "last_error");
         status.last_event = json_str(v, "last_event");
         status.hint = json_str(v, "hint");
+        status.key_needed_at = json_f64(v, "key_needed_at");
     } else {
         // fall back to config dry_run when hub isn't writing yet
         if let Ok(settings) = load_settings_from_toml(&root.join("config.toml")) {
@@ -649,13 +719,13 @@ fn resolve_python(root: &Path) -> Result<(PathBuf, Vec<String>), AppError> {
 }
 
 #[tauri::command]
-fn get_runtime_status(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
+async fn get_runtime_status(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
     let root = project_root(&app)?;
     Ok(build_runtime_status(&root))
 }
 
 #[tauri::command]
-fn start_hub(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
+async fn start_hub(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
     let root = project_root(&app)?;
     let current = build_runtime_status(&root);
     if current.attached {
@@ -713,7 +783,7 @@ fn start_hub(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
 }
 
 #[tauri::command]
-fn stop_hub(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
+async fn stop_hub(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
     let root = project_root(&app)?;
     let status = build_runtime_status(&root);
     if let Some(pid) = status.pid {
@@ -737,7 +807,7 @@ fn stop_hub(app: tauri::AppHandle) -> Result<RuntimeStatus, AppError> {
 }
 
 #[tauri::command]
-fn launch_valorant(app: tauri::AppHandle) -> Result<String, AppError> {
+async fn launch_valorant(app: tauri::AppHandle) -> Result<String, AppError> {
     let root = project_root(&app)?;
     let logs = root.join("logs");
     fs::create_dir_all(&logs).map_err(|e| AppError::Message(format!("logs dir: {e}")))?;
@@ -820,7 +890,9 @@ pub fn run() {
             start_hub,
             stop_hub,
             launch_valorant,
-            list_commands
+            list_commands,
+            trigger_command,
+            set_rank
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

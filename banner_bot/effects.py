@@ -79,6 +79,12 @@ def pack_single_bubble(
     return " ".join(parts)
 
 
+async def _wait_beat(due: float, delay: float) -> float:
+    due = max(due + delay, time.monotonic() + delay * 0.5)
+    await asyncio.sleep(max(0.0, due - time.monotonic()))
+    return due
+
+
 async def _play_single(
     frames: list[str],
     send_fn: SendFn,
@@ -89,12 +95,13 @@ async def _play_single(
 ) -> str | None:
     mid: str | None = initial_mid
     i = 0
+    due = time.monotonic()
     while i < len(frames):
         got = await _send(send_fn, frames[i], mid)
         if mid is None and got:
             mid = got
         if i + 1 < len(frames):
-            await asyncio.sleep(delay)
+            due = await _wait_beat(due, delay)
             if skip():
                 i = len(frames) - 1
                 continue
@@ -151,12 +158,13 @@ async def _play_multiline(
         return []
     mid: str | None = initial_mid
     i = 0
+    due = time.monotonic()
     while i < len(frames):
         got = await _send(send_fn, pack_rows(frames[i]), mid)
         if mid is None and got:
             mid = got
         if i + 1 < len(frames):
-            await asyncio.sleep(frame_delay)
+            due = await _wait_beat(due, frame_delay)
             if skip():
                 i = len(frames) - 1
                 continue
@@ -359,9 +367,26 @@ def catalog() -> list[dict[str, str]]:
     from .chat_commands import STATS_COMMANDS
 
     items = [{"name": "banner", "group": "banner", "help": "LED text scrolling right to left"}]
-    items += [{"name": c.name, "group": c.group, "help": c.help} for c in COMMANDS]
+    items += [
+        {"name": c.name, "group": c.group, "help": c.help, "aliases": list(c.aliases),
+         "delay": c.delay, "frames": _preview_frames(c)}
+        for c in COMMANDS
+    ]
     items += [{"name": n, "group": "stats", "help": h} for n, h in STATS_COMMANDS]
     return items
+
+
+def _preview_frames(c: Command) -> list[list[str]]:
+    try:
+        if c.build is not None:
+            return [art.to_blocks(f) for f in c.build(c.sample_arg, random.Random(7)) or []]
+        if c.line is not None:
+            return [[f] for f in c.line(c.sample_arg)]
+        if c.text is not None:
+            return [[c.text(c.sample_arg, random.Random(7))]]
+    except Exception:
+        pass
+    return []
 
 
 

@@ -240,6 +240,36 @@ class RiotXmppProxy:
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
+    async def _handle_bot_trigger(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        text = str(body.get("text") or "").strip()
+        if not text.startswith(";"):
+            return web.json_response({"ok": False, "error": "not a command"}, status=400)
+        channel = str(body.get("channel") or "all").lower()
+        muc = {"team": self.state.team_muc, "party": self.state.party_muc}.get(channel, self.state.all_muc)
+        if not muc:
+            return web.json_response(
+                {"ok": False, "error": f"no {channel} chat yet, load into a match first"}, status=409
+            )
+        self._event_seq += 1
+        self._events.append(
+            {
+                "seq": self._event_seq,
+                "id": "",
+                "cid": muc,
+                "puuid": "",
+                "body": text,
+                "is_self": True,
+                "type": "groupchat",
+            }
+        )
+        if len(self._events) > 500:
+            self._events = self._events[-250:]
+        return web.json_response({"ok": True})
+
     async def start(self) -> ProxyState:
         cert_path, key_path = _ensure_public_localhost_cert(Path("logs"))
 
@@ -262,6 +292,7 @@ class RiotXmppProxy:
         app.router.add_get("/_bot/status", self._handle_bot_status)
         app.router.add_get("/_bot/events", self._handle_bot_events)
         app.router.add_post("/_bot/send", self._handle_bot_send)
+        app.router.add_post("/_bot/trigger", self._handle_bot_trigger)
         app.router.add_route("*", "/{path_info:.*}", self._handle_config_http)
         self._runner = web.AppRunner(app)
         await self._runner.setup()

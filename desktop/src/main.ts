@@ -33,10 +33,11 @@ type RuntimeStatus = {
   lastError: string;
   lastEvent: string;
   hint: string;
+  keyNeededAt?: number;
 };
 
-type ChatCommand = { name: string; group: string; help: string };
-type View = "home" | "commands" | "settings" | "about";
+type ChatCommand = { name: string; group: string; help: string; aliases?: string[]; delay?: number; frames?: string[][] };
+type View = "home" | "settings" | "rank" | "about";
 
 const GROUPS: [string, string][] = [
   ["banner", "banner"],
@@ -75,7 +76,6 @@ const win = getCurrentWindow();
 const icons = {
   min: `<svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg>`,
   close: `<svg viewBox="0 0 24 24"><path d="M7 7l10 10"/><path d="M17 7 7 17"/></svg>`,
-  back: `<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>`,
 };
 
 // ── state ──
@@ -123,6 +123,43 @@ let pollFailures = 0;
 let startFailures = 0; // consecutive bot start failures; auto-attach pauses at 3
 let startError = "";
 let commandsError = "";
+let selected = "";
+let query = "";
+let draft = "";
+let galleryTick: number | undefined;
+let galleryEls: { pre: HTMLElement; frames: string[][]; i: number }[] = [];
+let sending = false;
+let keyModal = "";
+let seenKeyAt: number | null = null;
+let rankTier = 27;
+let rankBoard = 1;
+let rankBusy = false;
+
+const RANK_FAMILIES: [string, string, number[]][] = [
+  ["unranked", "#8a8a8a", [0]],
+  ["iron", "#6f6f6f", [3, 4, 5]],
+  ["bronze", "#a5764a", [6, 7, 8]],
+  ["silver", "#c7cdd1", [9, 10, 11]],
+  ["gold", "#e2b33c", [12, 13, 14]],
+  ["platinum", "#3fb7c2", [15, 16, 17]],
+  ["diamond", "#c58ff0", [18, 19, 20]],
+  ["ascendant", "#3fbf7f", [21, 22, 23]],
+  ["immortal", "#e0435c", [24, 25, 26]],
+  ["radiant", "#ffe27a", [27]],
+];
+
+const RANK_ICONS = "https://media.valorant-api.com/competitivetiers/03621f52-342b-cf4e-4f86-9350a49c6d04";
+
+function rankIcon(tier: number, size: "small" | "large") {
+  return `<img class="rankicon rankicon--${size}" src="${RANK_ICONS}/${tier}/${size}icon.png" alt="" loading="lazy" draggable="false" />`;
+}
+
+function rankName(tier: number) {
+  const fam = RANK_FAMILIES.find(([, , t]) => t.includes(tier));
+  if (!fam) return "?";
+  return fam[2].length > 1 ? `${fam[0]} ${fam[2].indexOf(tier) + 1}` : fam[0];
+}
+let previewTimer: number | undefined;
 let polling = false;
 
 // ── status line ──
@@ -133,8 +170,8 @@ function status(): { tone: "off" | "warn" | "on"; title: string; sub: string } {
   if (launching) return { tone: "warn", title: "restarting through the app…", sub: "" };
   if (openedOutside()) {
     return runtime.valorantRunning
-      ? { tone: "off", title: "valorant was opened outside the app", sub: "restart it here so chat works" }
-      : { tone: "off", title: "riot client was opened outside the app", sub: "restart it here so chat works" };
+      ? { tone: "off", title: "not linked to chat", sub: "valorant was opened outside the app" }
+      : { tone: "off", title: "not linked to chat", sub: "riot was opened outside the app" };
   }
   if (!runtime.attached) {
     if (busy) return { tone: "warn", title: "starting…", sub: "" };
@@ -169,7 +206,7 @@ function who() {
 function primaryButton() {
   if (openedOutside() || (launching && runtime.riotLockfile)) {
     if (launching) return `<button class="btn" disabled>…</button>`;
-    if (!runtime.valorantRunning) return `<button class="btn" data-action="launch">restart riot client</button>`;
+    if (!runtime.valorantRunning) return `<button class="btn" data-action="launch">restart riot</button>`;
     return confirmRestart
       ? `<button class="btn" data-action="launch">close game &amp; restart</button>`
       : `<button class="btn" data-action="confirm-restart">restart valorant</button>`;
@@ -183,22 +220,30 @@ function primaryButton() {
 }
 
 // ── views ──
-function homeView() {
+function statusView() {
   const st = status();
-  const on = commands.filter((c) => !settings.disabledCommands.includes(c.name)).length;
-  return `
-    <section class="hero" data-tone="${st.tone}">
-      <div class="hero__text">
-        <p class="hero__title">${esc(st.title)}</p>
-        <p class="hero__sub">${esc(st.sub || (runtime.attached ? runtime.lastEvent || "type ;help in game chat" : ""))}</p>
-      </div>
+  const sub = st.sub || (runtime.attached ? runtime.lastEvent || "type ;help in game chat" : "");
+  return `<div class="tstatus" data-tone="${st.tone}" title="${esc(sub)}">
+      <span class="dot"></span>
+      <span class="tstatus__text"><span class="tstatus__title">${esc(st.title)}</span>${sub ? `<span class="tstatus__sub">${esc(sub)}</span>` : ""}</span>
       ${primaryButton()}
-    </section>
-    <nav class="links">
-      <button class="link" data-view="commands">commands <span>${commands.length ? `${on}/${commands.length}` : ""}</span></button>
-      <button class="link" data-view="settings">settings <span>${settings.sending ? "" : "test mode"}</span></button>
-      <button class="link link--end" data-view="about">about</button>
-    </nav>`;
+    </div>`;
+}
+
+let paintedStatus = "";
+
+function paintStatus() {
+  const slot = appEl.querySelector<HTMLElement>(".titlebar__status");
+  if (!slot) return;
+  const html = statusView();
+  if (html === paintedStatus) return;
+  paintedStatus = html;
+  slot.innerHTML = html;
+  bind(slot);
+}
+
+function homeView() {
+  return commandsView();
 }
 
 function commandsView() {
@@ -207,18 +252,53 @@ function commandsView() {
   const groups = GROUPS.map(([g, title]) => {
     const items = commands.filter((c) => c.group === g);
     if (!items.length) return "";
-    const chips = items
+    const cards = items
       .map((c) => {
         const dim = g === "stats" && noKey && c.name !== "roster";
-        return `<button class="chip ${off.has(c.name) ? "is-off" : ""} ${dim ? "is-dim" : ""}" data-cmd="${c.name}" title="${esc(c.help)}${dim ? " · needs a HenrikDev key (settings)" : ""}">${c.name}</button>`;
+        const cls = ["card", off.has(c.name) && "is-off", dim && "is-dim", selected === c.name && "is-sel"].filter(Boolean).join(" ");
+        const hay = [c.name, ...(c.aliases ?? []), c.help].join(" ").toLowerCase();
+        const mini = c.frames?.length
+          ? `<pre class="card__art" data-mini="${c.name}">${esc(c.frames[0].join("\n"))}</pre>`
+          : `<span class="card__txt">${esc(c.help)}</span>`;
+        return `<button class="${cls}" data-pick="${c.name}" data-hay="${esc(hay)}" title="${esc(c.help)}${dim ? " · needs a HenrikDev key (settings)" : ""}"><span class="card__mini">${mini}</span><span class="card__name">;${c.name}</span></button>`;
       })
       .join("");
-    return `<div class="group"><span class="group__title">${title}</span><div class="chips">${chips}</div></div>`;
+    return `<div class="group"><span class="group__title">${title}</span><div class="gallery">${cards}</div></div>`;
   }).join("");
   const empty = commandsError
     ? `<p class="muted">couldn't load commands: ${esc(commandsError)} <button class="link" data-action="reload-commands">retry</button></p>`
     : `<p class="muted">loading…</p>`;
-  return `${header("commands", "click to turn off")}<div class="scroll">${groups || empty}</div>`;
+  return `<div class="cmds">
+      <div class="cmds__list">
+        <input class="field cmds__search" data-search placeholder="search commands" value="${esc(query)}" autocomplete="off" spellcheck="false" />
+        <div class="scroll">${groups || empty}</div>
+      </div>
+      ${previewPane()}
+    </div>`;
+}
+
+function previewPane() {
+  const c = commands.find((x) => x.name === selected);
+  const isOn = c ? !settings.disabledCommands.includes(c.name) : true;
+  const frames = c?.frames ?? [];
+  const chat = settings.targetChat === "party" ? "(Party)" : settings.targetChat === "team" ? "(Team)" : "(All)";
+  const me = runtime.gameName || "You";
+  const bubble = !c
+    ? `<p class="muted">click a command to preview it</p>`
+    : frames.length
+      ? `<pre class="bubble__art" data-frames>${esc(frames[0].join("\n"))}</pre>`
+      : `<p class="bubble__txt">${esc(c.group === "stats" ? "replies with live stats" : c.group === "banner" ? "scrolls your text across chat" : c.help)}</p>`;
+  return `<aside class="preview">
+      <form class="try" data-try>
+        <input class="field try__input" data-draft placeholder="banner gg ez" value="${esc(draft)}" autocomplete="off" spellcheck="false" />
+        <button type="submit" class="btn btn--send" ${sending || !isOn ? "disabled" : ""} title="${isOn ? "" : "Turned off"}">${sending ? "…" : "run in chat"}</button>
+      </form>
+      <div class="bubble">
+        <span class="bubble__who">${chat} ${esc(me)}:</span>
+        ${bubble}
+      </div>
+      ${c ? `<p class="preview__help">${esc(c.help)}</p>` : ""}
+    </aside>`;
 }
 
 function settingsView() {
@@ -228,7 +308,6 @@ function settingsView() {
       : `<input type="password" class="field" data-key placeholder="paste key for stats" autocomplete="off" spellcheck="false" />
          <button class="link" data-action="get-key">get</button>`;
   return `
-    ${header("settings", "")}
     <div class="scroll form">
       ${row("send to chat", toggle("sending", settings.sending))}
       ${row("chat", select("targetChat", [["all", "all"], ["team", "team"], ["party", "party"]]))}
@@ -243,21 +322,71 @@ function settingsView() {
 }
 
 const CREDITS: [string, string, string][] = [
-  ["made by", "dsk.wtf", "https://dsk.wtf"],
+  ["made by", "dsk.wtf", "https://dsk.wtf/"],
+  ["ui by", "kylr72398123", "https://github.com/kylr72398123"],
   ["jett art", "kuro_momo3 on X", "https://x.com/kuro_momo3"],
   ["chat proxy", "Deceive by molenzwiebel", "https://github.com/molenzwiebel/Deceive"],
-  ["stats", "HenrikDev API", "https://docs.henrikdev.xyz"],
+  ["stats", "HenrikDev API", "https://github.com/Henrik-3/unofficial-valorant-api"],
 ];
+
+function rankView() {
+  const color = RANK_FAMILIES.find(([, , t]) => t.includes(rankTier))?.[1] ?? "var(--text)";
+  const showBoard = rankTier >= 24;
+  const families = RANK_FAMILIES.map(([fam, famColor, tiers]) => {
+    const tiles = tiers
+      .map(
+        (t) =>
+          `<button class="ranktile ${rankTier === t ? "is-sel" : ""}" data-tier="${t}" title="${esc(rankName(t))}">${rankIcon(t, "small")}<span>${tiers.length > 1 ? tiers.indexOf(t) + 1 : ""}</span></button>`,
+      )
+      .join("");
+    return `<div class="rankfam ${tiers.length === 1 ? "rankfam--single" : ""}" style="--rank:${famColor}"><span class="rankfam__name">${fam}</span><div class="rankfam__tiles">${tiles}</div></div>`;
+  }).join("");
+  return `<div class="rankpage">
+      <div class="scroll rankgrid">${families}</div>
+      <aside class="rankside" style="--rank:${color}">
+        <div class="rankside__hero">${rankIcon(rankTier, "large")}</div>
+        <p class="rankside__pick">${esc(rankName(rankTier))}</p>
+        <div class="rankside__board" ${showBoard ? "" : "hidden"}>
+          <span class="muted">leaderboard</span>
+          <span class="rankside__hash">#</span>
+          <input class="field field--num" type="number" min="0" max="99999" data-board value="${rankBoard}" />
+        </div>
+        <button class="btn btn--send rankside__apply" data-action="apply-rank" ${rankBusy ? "disabled" : ""}>${rankBusy ? "applying…" : "apply rank"}</button>
+        <p class="muted rankside__note">Shows on your profile for friends. Valorant must be open.</p>
+      </aside>
+    </div>`;
+}
 
 function aboutView() {
   const rows = CREDITS.map(([label, name, url]) =>
-    row(label, `<button class="link" data-url="${url}">${esc(name)}</button>`),
+    row(label, `<button class="link link--url" data-url="${url}" title="${url}">${esc(name)} ↗</button>`),
   ).join("");
-  return `${header("about", "")}<div class="scroll form">${rows}</div>`;
+  return `<div class="scroll form">${rows}</div>`;
 }
 
-function header(title: string, hint: string) {
-  return `<div class="head"><button class="icon-btn" data-view="home" title="Back">${icons.back}</button><span class="head__title">${title}</span><span class="muted">${hint}</span></div>`;
+const TABS: [View, string][] = [
+  ["home", "chat"],
+  ["rank", "rank changer"],
+  ["settings", "settings"],
+  ["about", "about"],
+];
+let paintedTab = "";
+
+function paintTabs() {
+  const nav = appEl.querySelector<HTMLElement>(".tabs");
+  const key = view + (settings.sending ? "" : "-test");
+  if (!nav || paintedTab === key) return;
+  paintedTab = key;
+  nav.innerHTML = TABS.map(
+    ([v, label]) =>
+      `<button class="tab ${view === v ? "is-active" : ""}" data-view="${v}">${label}${v === "settings" && !settings.sending ? `<span class="tab__badge">test</span>` : ""}</button>`,
+  ).join("");
+  nav.querySelectorAll<HTMLElement>("[data-view]").forEach((el) =>
+    el.addEventListener("click", () => {
+      view = el.dataset.view as View;
+      render();
+    }),
+  );
 }
 function row(label: string, control: string) {
   return `<div class="row"><span class="row__label">${label}</span><span class="row__ctl">${control}</span></div>`;
@@ -279,7 +408,8 @@ let lastHtml = "";
 
 function body() {
   if (view === "about") return aboutView();
-  return view === "commands" ? commandsView() : view === "settings" ? settingsView() : homeView();
+  if (view === "rank") return rankView();
+  return view === "settings" ? settingsView() : homeView();
 }
 
 function render() {
@@ -298,29 +428,66 @@ function render() {
         <div class="shell__art" aria-hidden="true"></div>
         <header class="titlebar">
           <span class="titlebar__brand">valorant chat</span>
+          <nav class="tabs"></nav>
           <span class="flash"></span>
+          <div class="titlebar__status"></div>
           <button class="icon-btn" data-action="minimize" title="Minimize">${icons.min}</button>
           <button class="icon-btn icon-btn--danger" data-action="close" title="Close">${icons.close}</button>
         </header>
         <main class="main"></main>
+        <div class="modal-root"></div>
       </div>`;
     shell = appEl.querySelector<HTMLElement>(".shell")!;
     shell.querySelectorAll<HTMLElement>(".titlebar [data-action]").forEach(bindAction);
     // Move the window from anywhere on the bar except its buttons.
-    shell.querySelector(".titlebar")!.addEventListener("mousedown", (e) => {
+    shell.addEventListener("mousedown", (e) => {
       const ev = e as MouseEvent;
-      if (ev.button !== 0 || (ev.target as HTMLElement).closest("button")) return;
+      if (ev.button !== 0 || (ev.target as HTMLElement).closest("button, input, select, textarea, label, .scroll, .bubble")) return;
       ev.preventDefault();
       win.startDragging().catch((err) => setFlash(`can't move window: ${errText(err)}`, true));
     });
   }
   paintFlash();
+  paintTabs();
+  paintStatus();
+  paintModal();
   // Skip identical redraws: replacing buttons every poll would eat clicks.
   if (html === lastHtml) return;
   lastHtml = html;
   const main = shell.querySelector<HTMLElement>(".main")!;
   main.innerHTML = html;
   bind(main);
+  animatePreview(main);
+}
+
+let paintedModal = "";
+
+function paintModal() {
+  const rootEl = appEl.querySelector<HTMLElement>(".modal-root");
+  if (!rootEl) return;
+  if (settings.henrikConfigured) keyModal = "";
+  if (paintedModal === keyModal) return;
+  paintedModal = keyModal;
+  rootEl.innerHTML = keyModal
+    ? `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="key-title">
+        <div class="modal__card">
+          <p class="modal__title" id="key-title">${esc(keyModal)} needs a HenrikDev key</p>
+          <p class="muted">Stats come from the free HenrikDev API. Paste your key once and every stats command works.</p>
+          <input type="password" class="field" data-key placeholder="paste HenrikDev key" autocomplete="off" spellcheck="false" />
+          <div class="modal__actions">
+            <button class="link" data-action="get-key">get a free key ↗</button>
+            <button class="btn" data-action="close-modal">close</button>
+          </div>
+        </div>
+      </div>`
+    : "";
+  bind(rootEl);
+  rootEl.querySelector<HTMLInputElement>("[data-key]")?.focus();
+}
+
+function openKeyModal(cmd: string) {
+  keyModal = cmd;
+  paintModal();
 }
 
 function setFlash(text: string, isError = false) {
@@ -336,6 +503,115 @@ function paintFlash() {
   el.textContent = flash;
   el.title = flash;
   el.classList.toggle("is-error", flashIsError);
+}
+
+function filterChips(root: HTMLElement) {
+  const q = query.trim().toLowerCase();
+  root.querySelectorAll<HTMLElement>(".group").forEach((g) => {
+    let shown = 0;
+    g.querySelectorAll<HTMLElement>("[data-pick]").forEach((c) => {
+      const hit = !q || (c.dataset.hay ?? "").includes(q);
+      c.hidden = !hit;
+      if (hit) shown++;
+    });
+    g.hidden = shown === 0;
+  });
+}
+
+function animate(pre: HTMLElement, frames: string[][], delayMs: number) {
+  let i = 0;
+  let hold = 0;
+  return window.setInterval(() => {
+    if (i === frames.length - 1 && hold++ < 3) return;
+    hold = 0;
+    i = (i + 1) % frames.length;
+    pre.textContent = frames[i].join("\n");
+  }, Math.max(250, delayMs));
+}
+
+function animatePreview(root: HTMLElement) {
+  clearInterval(galleryTick);
+  galleryEls = [];
+  root.querySelectorAll<HTMLElement>("[data-mini]").forEach((pre) => {
+    const c = commands.find((x) => x.name === pre.dataset.mini);
+    if (c?.frames && c.frames.length > 1) galleryEls.push({ pre, frames: c.frames, i: 0 });
+  });
+  if (galleryEls.length) {
+    galleryTick = window.setInterval(() => {
+      if (document.hidden) return;
+      for (const g of galleryEls) {
+        g.i = (g.i + 1) % g.frames.length;
+        g.pre.textContent = g.frames[g.i].join("\n");
+      }
+    }, 600);
+  }
+  startBigPreview(root);
+}
+
+function startBigPreview(root: HTMLElement) {
+  clearInterval(previewTimer);
+  const el = root.querySelector<HTMLElement>("[data-frames]");
+  const c = commands.find((x) => x.name === selected);
+  if (el && c?.frames && c.frames.length > 1) previewTimer = animate(el, c.frames, (c.delay ?? 0.6) * 1000);
+}
+
+function refreshPreview() {
+  const cmds = appEl.querySelector<HTMLElement>(".main .cmds");
+  const aside = cmds?.querySelector<HTMLElement>(".preview");
+  if (!cmds || !aside) return render();
+  cmds.querySelectorAll(".card.is-sel").forEach((c) => c.classList.remove("is-sel"));
+  if (selected) cmds.querySelector(`[data-pick="${selected}"]`)?.classList.add("is-sel");
+  const tmp = document.createElement("div");
+  tmp.innerHTML = previewPane();
+  const next = tmp.firstElementChild as HTMLElement;
+  aside.replaceWith(next);
+  bind(next);
+  startBigPreview(next);
+  lastHtml = "";
+}
+
+function commandText() {
+  const t = draft.trim();
+  return t.startsWith(";") ? t : ";" + t;
+}
+
+async function applyRank() {
+  if (rankBusy) return;
+  rankBusy = true;
+  render();
+  try {
+    await call("set_rank", { tier: rankTier, leaderboard: rankTier >= 24 ? rankBoard : 0 }, 20000);
+    setFlash(`rank set to ${rankName(rankTier)}`);
+  } catch (err) {
+    setFlash(errText(err), true);
+  }
+  rankBusy = false;
+  render();
+}
+
+async function sendSelected() {
+  if (sending) return;
+  if (!draft.trim()) {
+    setFlash("pick a command or type one, like banner gg", true);
+    return;
+  }
+  const text = commandText();
+  const name = text.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
+  const cmd = commands.find((c) => c.name === name || c.aliases?.includes(name));
+  if (cmd?.group === "stats" && cmd.name !== "roster" && !settings.henrikConfigured) {
+    openKeyModal(";" + cmd.name);
+    return;
+  }
+  sending = true;
+  refreshPreview();
+  try {
+    await call("trigger_command", { text, channel: settings.targetChat }, 8000);
+    setFlash(settings.sending ? `sent ${text} to ${settings.targetChat} chat` : `test mode: ${text} only logged, turn on send to chat in settings`);
+  } catch (err) {
+    setFlash(errText(err), true);
+  }
+  sending = false;
+  refreshPreview();
 }
 
 // ── events ──
@@ -368,17 +644,48 @@ function bind(root: HTMLElement) {
       void persist();
     }),
   );
-  root.querySelectorAll<HTMLButtonElement>("[data-cmd]").forEach((el) =>
+  root.querySelectorAll<HTMLButtonElement>("[data-pick]").forEach((el) =>
     el.addEventListener("click", () => {
-      const off = new Set(settings.disabledCommands);
-      const n = el.dataset.cmd!;
-      off.has(n) ? off.delete(n) : off.add(n);
-      settings.disabledCommands = [...off];
-      el.classList.toggle("is-off", off.has(n));
-      lastHtml = "";
-      void persist();
+      selected = el.dataset.pick!;
+      draft = selected;
+      refreshPreview();
     }),
   );
+  const draftEl = root.querySelector<HTMLInputElement>("[data-draft]");
+  draftEl?.addEventListener("input", () => {
+    draft = draftEl.value;
+    const name = draft.trim().replace(/^;/, "").split(/\s+/)[0]?.toLowerCase() ?? "";
+    const hit = commands.find((c) => c.name === name || c.aliases?.includes(name));
+    if (hit && hit.name !== selected) {
+      selected = hit.name;
+      refreshPreview();
+      const again = appEl.querySelector<HTMLInputElement>("[data-draft]");
+      again?.focus();
+      again?.setSelectionRange(again.value.length, again.value.length);
+    }
+  });
+  root.querySelector<HTMLFormElement>("[data-try]")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void sendSelected();
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-tier]").forEach((el) =>
+    el.addEventListener("click", () => {
+      rankTier = Number(el.dataset.tier);
+      render();
+    }),
+  );
+  const boardEl = root.querySelector<HTMLInputElement>("[data-board]");
+  boardEl?.addEventListener("change", () => {
+    const n = Math.round(Number(boardEl.value));
+    rankBoard = Number.isFinite(n) ? Math.min(99999, Math.max(0, n)) : 0;
+    render();
+  });
+  const searchEl = root.querySelector<HTMLInputElement>("[data-search]");
+  searchEl?.addEventListener("input", () => {
+    query = searchEl.value;
+    filterChips(root);
+  });
+  if (searchEl) filterChips(root);
   root.querySelectorAll<HTMLSelectElement | HTMLInputElement>("[data-field]").forEach((el) =>
     el.addEventListener("change", () => {
       const f = el.dataset.field!;
@@ -434,6 +741,11 @@ async function onAction(action: string) {
     return start();
   }
   if (action === "reload-commands") return loadCommands();
+  if (action === "apply-rank") return applyRank();
+  if (action === "close-modal") {
+    keyModal = "";
+    return paintModal();
+  }
   if (action === "stop") {
     userStopped = true;
     return stop();
@@ -541,7 +853,7 @@ async function stop(quiet = false) {
 
 /** Status polling only redraws the home view, so typing elsewhere is never wiped. */
 function renderLive() {
-  if (view === "home") render();
+  paintStatus();
 }
 
 async function poll() {
@@ -550,6 +862,12 @@ async function poll() {
   try {
     runtime = { ...runtime, ...(await call<RuntimeStatus>("get_runtime_status", undefined, 8000)) };
     pollFailures = 0;
+    const keyAt = runtime.keyNeededAt ?? 0;
+    if (seenKeyAt === null) seenKeyAt = keyAt;
+    else if (keyAt > seenKeyAt) {
+      seenKeyAt = keyAt;
+      if (!settings.henrikConfigured) openKeyModal(runtime.lastEvent.split(" ")[0] || "stats");
+    }
   } catch (err) {
     pollFailures += 1;
     if (pollFailures === 3) setFlash(errText(err), true);
@@ -583,14 +901,32 @@ async function poll() {
   renderLive();
 }
 
+const COMMANDS_KEY = "valorant-chat-commands";
+
 async function loadCommands() {
   commandsError = "";
+  if (!commands.length) {
+    try {
+      const cached = JSON.parse(localStorage.getItem(COMMANDS_KEY) || "[]");
+      if (Array.isArray(cached) && cached.length) {
+        commands = cached;
+        render();
+      }
+    } catch {
+      localStorage.removeItem(COMMANDS_KEY);
+    }
+  }
   try {
     const list = await call<ChatCommand[]>("list_commands", undefined, 20000);
-    commands = Array.isArray(list) ? list.filter((c) => c && typeof c.name === "string") : [];
+    const fresh = Array.isArray(list) ? list.filter((c) => c && typeof c.name === "string") : [];
+    const raw = JSON.stringify(fresh);
+    if (raw !== JSON.stringify(commands)) {
+      commands = fresh;
+      localStorage.setItem(COMMANDS_KEY, raw);
+    }
     if (!commands.length) commandsError = "empty list";
   } catch (err) {
-    commandsError = errText(err);
+    if (!commands.length) commandsError = errText(err);
   }
   render();
 }

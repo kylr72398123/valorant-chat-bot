@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import ssl
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Optional
@@ -108,6 +109,36 @@ class LocalRiotClient:
 
     def get_session(self) -> dict[str, Any]:
         return self.request("GET", "/chat/v1/session")
+
+    def set_presence_rank(self, tier: int, leaderboard: int | None = None) -> None:
+        me = str(self.get_session().get("puuid") or "")
+        presences = (self.request("GET", "/chat/v4/presences") or {}).get("presences") or []
+        mine = next(
+            (p for p in presences if p.get("puuid") == me and p.get("product") == "valorant" and p.get("private")),
+            None,
+        )
+        if mine is None:
+            raise RuntimeError("Valorant status not found, open Valorant first")
+        data = json.loads(base64.b64decode(mine["private"]).decode("utf-8"))
+        player = data.setdefault("playerPresenceData", {})
+        player["competitiveTier"] = int(tier)
+        if leaderboard is not None:
+            player["leaderboardPosition"] = int(leaderboard)
+        self.request(
+            "PUT",
+            "/chat/v2/me",
+            {
+                "state": mine.get("state"),
+                "private": base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii"),
+                "shared": {
+                    "actor": "",
+                    "details": "",
+                    "location": "",
+                    "product": "valorant",
+                    "time": int(time.time() * 1000) + 35000,
+                },
+            },
+        )
 
     def get_conversations(self) -> list[dict[str, Any]]:
         data = self.request("GET", "/chat/v6/conversations") or {}

@@ -789,6 +789,11 @@ class LiveHub:
                 return
             sender_puuid = str(msg.get("puuid") or "")
 
+            def no_key(name: str) -> None:
+                loop.call_soon_threadsafe(
+                    lambda: self._publish(key_needed_at=time.time(), last_event=f";{name} needs a HenrikDev key")
+                )
+
             async def stats_job(_skip) -> None:
                 # HenrikDev calls block, so run them off the event loop.
                 await asyncio.to_thread(
@@ -799,6 +804,7 @@ class LiveHub:
                     henrik=self._henrik,
                     sender_puuid=sender_puuid,
                     disabled=self.config.disabled_commands,
+                    on_no_key=no_key,
                 )
 
             print(f"[hub] command from {who}: {body}")

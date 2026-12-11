@@ -78,6 +78,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("ideas", help="What else the local/remote APIs can power")
     sub.add_parser("commands", help="List chat commands as JSON (used by the desktop app)")
+    rk = sub.add_parser("rank-set", help="Change the rank friends see on your profile")
+    rk.add_argument("--tier", type=int, required=True)
+    rk.add_argument("--leaderboard", type=int, default=None)
 
     return p
 
@@ -151,6 +154,22 @@ def main(argv: list[str] | None = None) -> int:
         from .effects import catalog
 
         print(json.dumps(catalog()))
+        return 0
+
+    if args.cmd == "rank-set":
+        import sys
+
+        from .riot_client import LocalRiotClient, read_lockfile
+
+        if not 0 <= args.tier <= 27:
+            print("tier must be 0-27", file=sys.stderr)
+            return 2
+        try:
+            LocalRiotClient(read_lockfile()).set_presence_rank(args.tier, args.leaderboard)
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True}))
         return 0
 
     if args.cmd == "ideas":

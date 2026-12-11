@@ -164,6 +164,7 @@ def try_chat_command(
     henrik: HenrikClient | None = None,
     sender_puuid: str = "",
     disabled: frozenset[str] = frozenset(),
+    on_no_key: Callable[[str], Any] | None = None,
     **_legacy: Any,
 ) -> bool:
     """Handle a stats command. Returns True if `body` was one (even on error)."""
@@ -181,7 +182,10 @@ def try_chat_command(
                 send(line)
             return True
         if henrik is None:
-            send(NO_KEY)
+            if on_no_key is not None:
+                on_no_key(name)
+            else:
+                send(NO_KEY)
             return True
         send(getattr(cmds, name)(arg, sender_puuid))
     except Exception as exc:  # network / API errors go to chat, briefly

@@ -38,6 +38,7 @@ class HubStatus:
     last_error: str = ""
     last_event: str = ""
     hint: str = ""
+    key_needed_at: float = 0.0
 
     def write(self, path: Path | None = None) -> None:
         path = path or default_status_path()
